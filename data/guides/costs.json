@@ -1,0 +1,21 @@
+{
+  "_note": "Rough INR planning estimates used only when no live price API key is configured. Not quotes.",
+  "default": {"flight_per_person": 9000, "daily_spend_per_person": 2000,
+              "hotels": {"Budget stay": 1800, "Mid-range hotel": 4500, "Premium hotel": 9500}},
+  "goa":      {"flight_per_person": 9500, "daily_spend_per_person": 2200,
+              "hotels": {"Budget stay": 2000, "Mid-range hotel": 5000, "Premium resort": 11000}},
+  "jaipur":   {"flight_per_person": 7000, "daily_spend_per_person": 1800,
+              "hotels": {"Budget stay": 1500, "Mid-range hotel": 4000, "Heritage hotel": 9000}},
+  "manali":   {"flight_per_person": 12000, "daily_spend_per_person": 1800,
+              "hotels": {"Budget stay": 1500, "Mid-range hotel": 3800, "Premium resort": 8500}},
+  "kerala":   {"flight_per_person": 11000, "daily_spend_per_person": 2000,
+              "hotels": {"Budget stay": 1800, "Mid-range hotel": 4500, "Houseboat / resort": 9500}},
+  "udaipur":  {"flight_per_person": 8000, "daily_spend_per_person": 1800,
+              "hotels": {"Budget stay": 1600, "Mid-range hotel": 4200, "Lake-view palace hotel": 12000}},
+  "rishikesh":{"flight_per_person": 6500, "daily_spend_per_person": 1500,
+              "hotels": {"Budget stay": 1200, "Mid-range hotel": 3200, "Riverside resort": 8000}},
+  "varanasi": {"flight_per_person": 7500, "daily_spend_per_person": 1500,
+              "hotels": {"Budget stay": 1300, "Mid-range hotel": 3500, "Ghat-view hotel": 7500}},
+  "mumbai":   {"flight_per_person": 8000, "daily_spend_per_person": 2500,
+              "hotels": {"Budget stay": 2500, "Mid-range hotel": 6000, "Premium hotel": 13000}}
+}

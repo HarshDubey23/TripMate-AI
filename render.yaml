@@ -1,0 +1,19 @@
+# One-click deploy on Render (free web service): New > Blueprint > pick this repository.
+# Free instances have no persistent disk, so trip history resets on each redeploy.
+services:
+  - type: web
+    name: tripmate-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: LLM_MODEL
+        value: openai/gpt-4o-mini
+      - key: SERPAPI_API_KEY
+        sync: false
+      - key: GEOAPIFY_API_KEY
+        sync: false

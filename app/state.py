@@ -1,0 +1,35 @@
+"""Shared data shapes: the trip brief the Supervisor builds and the TripState every agent reads and writes."""
+from typing import Annotated, TypedDict
+
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+
+
+class TripBrief(BaseModel):
+    origin: str | None = None
+    origin_iata: str | None = None
+    destination: str | None = None
+    destination_country: str | None = None
+    destination_iata: str | None = None
+    start_date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    days: int | None = Field(None, ge=1, le=30)
+    travellers: int = Field(1, ge=1, le=20)
+    budget: float | None = Field(None, gt=0)
+    currency: str = "INR"
+    interests: list[str] = []
+    hotel_max_per_night: float | None = Field(None, gt=0)
+    notes: str = ""
+
+
+class TripState(TypedDict, total=False):
+    messages: Annotated[list, add_messages]  # the whole conversation, kept by the checkpointer
+    brief: dict
+    status: str  # needs_info | planning | awaiting_approval | approved | revising
+    destination_info: dict
+    flights: dict
+    hotels: dict
+    itinerary: dict
+    budget_report: dict
+    budget_round: int  # how many times the Budget Agent sent the Stay Agent back (max 3)
+    hotel_cap: float | None  # nightly hotel limit set by the user or the Budget Agent
+    trip_id: int | None

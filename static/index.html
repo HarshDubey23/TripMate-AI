@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TripMate AI - Multi-Agent Travel Planner</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">✈</span>
+      <div>
+        <h1>TripMate AI</h1>
+        <p>One request, six agents, one checked plan.</p>
+      </div>
+    </div>
+    <div id="health" class="chips" aria-label="Service status"></div>
+  </header>
+
+  <main class="layout">
+    <section class="panel side" aria-label="Conversation">
+      <div class="side-head">
+        <h2>Plan with TripMate</h2>
+        <button id="new-chat" class="ghost" type="button">New trip</button>
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div class="examples" id="examples">
+        <button type="button">Plan 5 days in Goa for 2 from Delhi from 15 January 2027. Budget Rs 50,000. We love beaches and local food.</button>
+        <button type="button">3 days in Jaipur from Mumbai for 4 friends in February, budget 60k, forts and street food</button>
+        <button type="button">Weekend trip to Rishikesh</button>
+      </div>
+      <form id="chat-form" class="composer">
+        <label for="input" class="sr-only">Your trip request</label>
+        <textarea id="input" rows="3" maxlength="2000" required placeholder="Where, from where, when, how many days, how many people, budget..."></textarea>
+        <button id="send" type="submit" class="primary">Send</button>
+      </form>
+
+      <h3>Agent activity</h3>
+      <ol id="timeline" class="timeline"><li class="muted">Agents report here while they work.</li></ol>
+
+      <h3>Saved trips</h3>
+      <ul id="trips" class="trips"><li class="muted">Approved plans are saved here.</li></ul>
+    </section>
+
+    <section id="plan" class="panel plan" aria-label="Trip plan">
+      <div class="empty">
+        <h2>Your checked plan appears here</h2>
+        <p>Describe a trip on the left. Six specialist agents research it, check it against your budget and wait for your approval.</p>
+        <ol class="agents">
+          <li><b>Supervisor</b> builds the trip brief and asks for missing details</li>
+          <li><b>Destination</b> weather, places and travel-guide notes (RAG)</li>
+          <li><b>Transport</b> round-trip flight options</li>
+          <li><b>Stay</b> hotel shortlist</li>
+          <li><b>Itinerary</b> day-by-day route</li>
+          <li><b>Budget</b> adds up costs and sends Stay back if over budget</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
