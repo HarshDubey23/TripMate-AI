@@ -2,6 +2,8 @@
 
 **Multi-agent travel planning assistant.** One request, six agents, one checked plan.
 
+**Live demo:** https://tripmate-ai-pszz.onrender.com (free Render instance: the first visit after a quiet spell takes about a minute to wake up).
+
 > "Plan 5 days in Goa for 2 from Delhi in January. Budget ₹50,000. We love beaches and local food."
 
 TripMate turns that sentence into a plan with flight and hotel options, a day-by-day itinerary, weather, and a cost table checked against the budget. If the plan is over budget, the Budget Agent sends the Stay Agent back for a cheaper hotel (up to 3 rounds). Nothing is final until the user approves it; approved plans export to PDF and to a calendar file.
