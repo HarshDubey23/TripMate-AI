@@ -7,7 +7,37 @@ const $ = (sel) => document.querySelector(sel);
 const AGENTS = ["supervisor", "destination", "transport", "stay", "itinerary", "budget"];
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-let threadId = localStorage.getItem("tripmate-thread");
+
+const drawer = $("#drawer"), rail = $(".rail"), phone = matchMedia("(max-width: 860px)");
+let landing = true, draft, requestVersion = 0;
+function layout() {
+  document.body.classList.toggle("home", landing);
+  if (landing || phone.matches) {
+    if (rail.parentNode !== drawer) drawer.append(rail);
+  } else {
+    drawer.close();
+    if (rail.parentNode === drawer) $(".app").prepend(rail);
+  }
+}
+function showPanel(tab) {
+  selectTab(tab);
+  if (tab === "runs") loadRuns();
+  if (rail.parentNode === drawer && !drawer.open) drawer.showModal();
+  $(tab === "chat" ? "#input" : "#tab-runs").focus();
+  scrollChat();
+}
+phone.addEventListener("change", layout);
+$("#saved").onclick = () => showPanel("runs");
+$("#chat").onclick = () => showPanel("chat");
+$("#restart").onclick = () => $("#new-run").click();
+$("#close").onclick = () => drawer.close();
+function read(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function save(key, value) {
+  try { if (value == null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch {}
+}
+let threadId = read("tripmate-thread");
 let plan = null;          // everything the agents have produced for the current run
 let busy = false;
 const printed = new Map(); // section -> signature already on the sheet (drives the impression animation)
@@ -137,7 +167,7 @@ let log = null; // the run log of the turn in progress
 function startLog() {
   const phone = matchMedia("(max-width: 860px)").matches;
   const { li, body } = addBot(`On it! Your plan is appearing ${phone ? "above" : "on the right"}.`);
-  if (phone) $("#passes").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (phone) $("#passes").scrollIntoView({ block: "start" });
   const list = el("ol");
   const details = el("details", { class: "runlog", open: true }, el("summary", {}, icon("i-plus"), el("span", { text: "Show steps" })), list);
   li.append(details);
@@ -155,16 +185,23 @@ function logStep(ev) {
 // ---------- streaming ----------
 function setBusy(on) {
   busy = on;
+  $("#new-run").disabled = on;
+  $("#saved").disabled = on;
+  $("#tab-runs").disabled = on;
   $("#send").disabled = on;
   $("#send-label").textContent = on ? "Planning" : "Send";
-  document.querySelectorAll(".btn-plan").forEach((b) => (b.disabled = on));
+  if (draft) draft.querySelector(".btn-plan").disabled = on;
   document.querySelectorAll("[data-approve]").forEach((b) => (b.disabled = on));
 }
 
 async function stream(url, body) {
+  requestVersion++;
+  drawer.close();
   setBusy(true);
-  startLog();
   renderPlan();
+  startLog();
+  $("#sheet").scrollTop = 0;
+  window.scrollTo(0, 0);
   try {
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) {
@@ -174,27 +211,35 @@ async function stream(url, body) {
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = "";
+    let buffer = "", finished = false;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const chunks = buffer.split("\n\n");
       buffer = chunks.pop();
-      for (const chunk of chunks) if (chunk.startsWith("data: ")) onEvent(JSON.parse(chunk.slice(6)));
+      for (const chunk of chunks) if (chunk.startsWith("data: ")) {
+        const event = JSON.parse(chunk.slice(6));
+        if (["result", "error"].includes(event.type)) finished = true;
+        onEvent(event);
+      }
     }
+    if (!finished) fail("Connection interrupted. Please try again.");
   } catch (e) {
     fail(e.message === "Failed to fetch" ? "Can't reach the TripMate server. Is it running?" : e.message);
   } finally {
     setBusy(false);
     if (log) log.details.open = false;
+    const failed = log?.body.parentElement.classList.contains("msg-error");
     log = null;
     document.querySelectorAll(".pass.is-working").forEach((li) => setPass(li.dataset.agent, null, "Stopped"));
     renderPlan();
+    if (failed) showPanel("chat");
   }
 }
 
 function fail(message) {
+  if (plan?.status === "planning") plan = null;
   if (log) { log.body.textContent = message; log.body.parentElement.classList.add("msg-error"); }
   else addBot(message, true);
 }
@@ -211,8 +256,10 @@ function onEvent(ev) {
     renderPlan();
   } else if (ev.type === "result") {
     threadId = ev.thread_id;
-    localStorage.setItem("tripmate-thread", threadId);
+    save("tripmate-thread", threadId);
     plan = pick(ev);
+    draft = null;
+    if (ev.status === "needs_info") showPanel("chat");
     if (log && ev.reply) log.body.textContent = ev.reply;
     if (ev.status === "approved") loadRuns();
   } else if (ev.type === "error") {
@@ -240,8 +287,10 @@ function waiting(text, agent) { return el("p", { class: "waiting" }, icon(`b-${a
 function title(text, small) { return el("h2", { class: "section-title" }, text, small ? el("small", {}, small) : null); }
 
 function renderPlan() {
+  landing = !busy && !plan?.brief;
+  layout();
   const root = $("#plan");
-  if (!plan?.brief) { root.replaceChildren(busy ? waitingIntro() : intro()); return; }
+  if (!plan?.brief) { root.replaceChildren(busy ? waitingIntro() : (draft ||= intro())); return; }
   const p = plan, b = p.brief;
   const parts = [head(p)];
   if (p.status === "needs_info") parts.push(briefChecklist(b));
@@ -286,8 +335,8 @@ function field(label, input, cls = "") {
   return el("label", { class: `field ${cls}` }, el("span", { class: "field-label", text: label }), input);
 }
 function stepper(name, value, min, max, label) {
-  const input = el("input", { type: "number", name, value, min, max, required: true, inputmode: "numeric" });
-  const step = (d) => { input.value = Math.min(max, Math.max(min, (Number(input.value) || min) + d)); };
+  const input = el("input", { type: "number", "aria-label": label, name, value, min, max, required: true, inputmode: "numeric" });
+  const step = (d) => { input.value = Math.min(max, Math.max(min, (Number(input.value) || min) + d)); input.dispatchEvent(new Event("input",{bubbles:true})); };
   return el("div", { class: "field stepper-field" }, el("span", { class: "field-label", text: label }),
     el("div", { class: "stepper" },
       el("button", { type: "button", "aria-label": `Fewer ${label.toLowerCase()}`, onclick: () => step(-1) }, icon("i-minus")),
@@ -296,32 +345,48 @@ function stepper(name, value, min, max, label) {
 }
 
 function tripForm() {
-  const last = JSON.parse(localStorage.getItem("tripmate-form") || "{}");
+  let last;
+  try { last = JSON.parse(read("tripmate-form")); } catch {}
+  last ||= {};
   const soon = new Date(); soon.setDate(soon.getDate() + 30);
-  const budget = el("input", { type: "number", name: "budget", min: 1000, step: 500, required: true, inputmode: "numeric", placeholder: "40000", value: last.budget || "" });
-  const chosen = new Set(last.interests || []);
+  const budget = el("input", { type: "number", name: "budget", min: 1000, step: 1, required: true, inputmode: "numeric", placeholder: "₹ Amount", value: last.budget || "" });
+  const chosen = new Set(Array.isArray(last.interests) ? last.interests : []);
   const form = el("form", { class: "trip-form", id: "trip-form", novalidate: true },
-    field("From", el("input", { name: "from", required: true, autocomplete: "address-level2", placeholder: "Delhi", value: last.from || "" }), "half"),
-    field("To", el("input", { name: "to", required: true, list: "places", placeholder: "Goa", value: "" }), "half"),
+    field("From", el("input", { name: "from", required: true, autocomplete: "address-level2", placeholder: "Start city", value: last.from || "" }), "half"),
+    field("To", el("input", { name: "to", required: true, list: "places", placeholder: "Destination", value: "" }), "half"),
     el("datalist", { id: "places" }, PLACES.map((p) => el("option", { value: p }))),
     field("Start date", el("input", { type: "date", name: "date", required: true, min: isoDate(new Date()), value: isoDate(soon) }), "third"),
     stepper("days", last.days || 4, 1, 30, "Days"),
-    stepper("people", last.people || 2, 1, 20, "People"),
+    stepper("people", last.people || 2, 1, 20, "Travellers"),
     el("div", { class: "field full" },
-      el("label", { class: "field-label", for: "f-budget", text: "Total budget for everyone (₹)" }),
-      el("div", { class: "budget-row" }, Object.assign(budget, { id: "f-budget" }),
+      el("label", { class: "field-label", for: "f-budget", text: "Total budget (₹)" }),
+      Object.assign(budget, { id: "f-budget" })),
+    el("details", { class: "options" },
+      el("summary", {}, icon("i-tune"), "Preferences", icon("i-plus")),
+      el("div", { class: "budget-row" }, "Quick budget",
         [["₹25k", 25000], ["₹50k", 50000], ["₹1 lakh", 100000]].map(([t, v]) =>
-          el("button", { type: "button", class: "chip", text: t, onclick: () => { budget.value = v; } })))),
+          el("button", { type: "button", class: "chip", text: t, onclick: () => { budget.value = v; updateCost(); } }))),
     el("fieldset", { class: "field full" }, el("legend", { class: "field-label", text: "What do you enjoy? (optional)" }),
       el("div", { class: "chips" }, INTERESTS.map((i) => el("button", {
         type: "button", class: "chip", "aria-pressed": String(chosen.has(i)), text: i,
         onclick: (e) => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", on); on ? chosen.add(i) : chosen.delete(i); } })))),
-    field("Anything else? (optional)", el("input", { name: "notes", placeholder: "e.g. vegetarian food, travelling with parents" }), "full"),
+    field("Anything else? (optional)", el("input", { name: "notes", placeholder: "e.g. vegetarian food, travelling with parents", maxlength: 1000 }), "full")),
     el("p", { class: "form-error full", id: "form-error", role: "alert" }),
     el("div", { class: "form-actions full" },
-      el("button", { class: "btn-plan", type: "submit" }, "Plan my trip", icon("i-send")),
-      el("span", { class: "form-note", text: "Takes about 10–30 seconds. Nothing is booked." })));
+      el("button", { class: "btn-plan", type: "submit" }, icon("i-spark"), "Plan my trip"),
+      el("span", { class: "form-note", text: "Budget covers everyone. Nothing is booked." })));
 
+  const names = ["origin","pin","calendar","clock","people","wallet"];
+  form.querySelectorAll(":scope > .field .field-label").forEach((l,i) => l.prepend(icon("i-" + names[i])));
+  function updateCost() {
+    const n = Number(form.elements.people.value);
+    form.querySelector(".form-note").textContent = budget.value >= 1000 && n > 0
+      ? rs(Math.floor(budget.value / n)) + " per traveller · Nothing is booked."
+      : "Budget covers everyone. Nothing is booked.";
+  }
+  updateCost();
+  form.addEventListener("input", updateCost);
+  form.addEventListener("click", updateCost);
   form.addEventListener("input", () => { $("#form-error").textContent = ""; });
   form.addEventListener("click", (e) => { if (e.target.closest(".chip")) $("#form-error").textContent = ""; });
   form.addEventListener("submit", (e) => {
@@ -334,24 +399,58 @@ function tripForm() {
       form.querySelector(`[name="${["from", "to", "date", "budget"].find((k) => !String(f[k] || "").trim())}"]`).focus();
       return;
     }
+    const invalid = form.querySelector("input:invalid");
+    if (invalid || f.from.trim().toLowerCase() === f.to.trim().toLowerCase()) {
+      const target = invalid || form.elements.to;
+      $("#form-error").textContent = invalid ? ({
+        date: "Choose today or a future date.", days: "Enter 1 to 30 whole days.",
+        people: "Enter 1 to 20 travellers.", budget: "Enter at least ₹1,000 in whole rupees."
+      })[target.name] : "Choose a destination different from your start city.";
+      target.focus();
+      return;
+    }
     const interests = [...chosen];
-    localStorage.setItem("tripmate-form", JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests }));
+    save("tripmate-form", JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests }));
     const people = Number(f.people);
     const text = `Plan a ${f.days}-day trip from ${f.from.trim()} to ${f.to.trim()} starting ${f.date} for ${people} ${people > 1 ? "people" : "person"}. ` +
       `Total budget ₹${Number(f.budget).toLocaleString("en-IN")}.` +
       (interests.length ? ` We enjoy ${interests.join(", ").toLowerCase()}.` : "") + (f.notes.trim() ? ` ${f.notes.trim()}` : "");
     threadId = null; // a form always starts a fresh trip
-    localStorage.removeItem("tripmate-thread");
+    save("tripmate-thread", null);
     send(text);
   });
   return form;
 }
 
+function artPosition(i) {
+  return "--x:" + (i % 4 * 100 / 3) + "%;--y:" + (i < 4 ? 0 : 100) + "%";
+}
 function intro() {
-  return el("section", { class: "intro" },
-    el("h1", { text: "Where to next?" }),
-    el("p", { text: "Fill in the basics. Six AI agents check the weather, fares, hotels and your budget, then give you a day-by-day plan to approve." }),
-    tripForm());
+  const form = tripForm();
+  const themes = ["Beaches & nightlife","Forts & bazaars","Mountain escapes","Tea hills & backwaters","Lakes & palaces","Yoga & rafting","Ghats & temples","Seafront & street food"];
+  const list = el("div", {class:"postcards"}, PLACES.map((place,i) =>
+    el("button", { type:"button", "aria-label":"Plan a trip to " + place, onclick: () => {
+      form.elements.to.value = place;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        form.elements.to.animate([{background:"#bbe7d6"}, {background:"transparent"}], {duration:1100});
+      }
+      form.elements.to.dispatchEvent(new Event("input", {bubbles:true}));
+      form.scrollIntoView({block:"center"});
+      (form.elements.from.value ? form.elements.to : form.elements.from).focus({preventScroll:true});
+    }}, el("span", { class:"art", style:artPosition(i) }),
+    el("strong", {}, place, icon("i-out")), el("span", {text:themes[i]}))));
+  const arrow = (n) => el("button",{type:"button","aria-label":n<0?"Previous destinations":"Next destinations",onclick:()=>{
+    const end = list.scrollWidth - list.clientWidth;
+    const left = list.scrollLeft;
+    list.scrollTo({left:n>0 && left>=end-2 ? 0 : n<0 && left<2 ? end : left + n * (list.children[1].offsetLeft - list.children[0].offsetLeft)});
+  }}, icon("i-send"));
+  return el("section", {class:"welcome"},
+    el("div",{class:"hero"}, el("img",{src:"/india.webp",alt:"",fetchpriority:"high"}),
+      el("h1",{}, "Where to ", el("em",{text:"next?"})),
+      el("p",{text:"Your AI travel planner for India. Daily itineraries and budget checks."})),
+    form,
+    el("section",{id:"discover","aria-label":"Explore India"},
+      el("div",{class:"gallery-title"}, el("h2",{text:"Explore India"}), arrow(-1),arrow(1)),list));
 }
 function waitingIntro() {
   return el("section", { class: "intro" },
@@ -361,6 +460,7 @@ function waitingIntro() {
 
 function head(p) {
   const b = p.brief;
+  const city = PLACES.findIndex(name => name.toLowerCase() === b.destination?.toLowerCase());
   const facts = [
     p.status === "approved" && p.trip_id ? runNo(p.trip_id) : null,
     b.origin && b.destination ? `${b.origin} → ${b.destination}` : null,
@@ -369,6 +469,7 @@ function head(p) {
     b.interests?.length ? b.interests.join(", ") : null,
   ].filter(Boolean);
   return el("header", { class: "trip-head" },
+    city >= 0 && el("span", {class:"art stamp-art", "aria-hidden":"true", style:artPosition(city)}),
     el("div", {},
       el("h1", { text: b.destination ? (b.days ? `${b.days} days in ${b.destination}` : `Trip to ${b.destination}`) : "Your trip" }),
       el("p", { class: "facts" }, facts.map((f, i) => el("span", { class: i === 0 && p.status === "approved" ? "run-no-mark" : "", text: f })))),
@@ -381,7 +482,7 @@ function band(p) {
   const r = p.budget_report;
   if (p.status === "approved" && p.trip_id) {
     return el("div", { class: "band" },
-      el("div", { class: "band-text" }, el("small", { text: `${runNo(p.trip_id)} · saved to your runs` }), el("b", { text: "Approved" })),
+      el("div", { class: "band-text" }, el("small", { text: `${runNo(p.trip_id)} · saved to your trips` }), el("b", { text: "Approved" })),
       el("div", { class: "band-actions" },
         el("a", { class: "btn-primary", href: `/api/trips/${p.trip_id}/pdf`, download: `tripmate-${p.trip_id}.pdf` }, icon("i-download"), "PDF"),
         el("a", { class: "btn-quiet", href: `/api/trips/${p.trip_id}/ics`, download: `tripmate-${p.trip_id}.ics` }, icon("i-calendar"), "Calendar")));
@@ -402,11 +503,11 @@ function band(p) {
 }
 
 function askChange() {
-  selectTab("chat");
+  showPanel("chat");
   const input = $("#input");
   input.placeholder = "What should change? e.g. make it 3 days, cheaper hotel, add a beach day";
   input.focus();
-  input.scrollIntoView({ behavior: "smooth", block: "center" });
+  input.scrollIntoView({ block: "center" });
 }
 
 function approve() {
@@ -517,7 +618,11 @@ function lowerSection(p) {
 
 // ---------- saved runs, status, tabs ----------
 async function loadRuns() {
-  const runs = await fetch("/api/trips").then((r) => r.json()).catch(() => []);
+  const runs = await fetch("/api/trips").then((r) => r.ok ? r.json() : null).catch(() => null);
+  if (!Array.isArray(runs)) {
+    $("#runs").replaceChildren(el("li", {class:"runs-empty",role:"alert"}, "Could not load trips. ", el("button", {class:"ghost-btn",onclick:loadRuns}, "Try again")));
+    return;
+  }
   $("#run-count").textContent = runs.length || "";
   $("#runs").replaceChildren(...(runs.length ? runs.map((t) => el("li", {},
     el("button", { class: "run-btn", type: "button", onclick: () => openRun(t.id) },
@@ -528,8 +633,19 @@ async function loadRuns() {
 }
 
 async function openRun(id) {
+  if (busy) return;
+  const version = ++requestVersion;
   const saved = await fetch(`/api/trips/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!saved) return;
+  if (version !== requestVersion) return;
+  if (!saved) { $("#runs").prepend(el("li",{role:"alert",text:"Could not open this trip. Try again."})); return; }
+  drawer.close();
+  draft = null;
+  threadId = null;
+  save("tripmate-thread", null);
+  $("#messages").replaceChildren();
+  addBot("Viewing a saved trip. Send a new request to start another plan.");
+  window.scrollTo(0,0);
+  $("#sheet").scrollTop = 0;
   plan = { ...saved, status: "approved", trip_id: id };
   printed.clear();
   passesFromPlan(plan);
@@ -559,35 +675,44 @@ $("#tab-chat").addEventListener("click", () => selectTab("chat"));
 $("#tab-runs").addEventListener("click", () => { selectTab("runs"); loadRuns(); });
 $(".tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (busy) return;
   const next = $("#tab-chat").getAttribute("aria-selected") === "true" ? "runs" : "chat";
   selectTab(next);
   $(`#tab-${next}`).focus();
 });
 
 // ---------- composer ----------
+$("#input").dataset.original = $("#input").placeholder;
 $("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
 $("#input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); }
 });
 $("#new-run").addEventListener("click", () => {
   if (busy) return;
+  drawer.close();
+  requestVersion++;
+  draft = null;
   threadId = null;
-  localStorage.removeItem("tripmate-thread");
+  save("tripmate-thread", null);
   plan = null;
   printed.clear();
   $("#messages").replaceChildren();
+  $("#input").value = "";
+  $("#input").placeholder = $("#input").dataset.original;
   resetPasses();
   greet();
   renderPlan();
   selectTab("chat");
-  $("#input").focus();
+  window.scrollTo(0,0);
+  $("#trip-form").elements.from.focus({preventScroll:true});
 });
 
 // ---------- start ----------
 async function restore() {
   if (!threadId) return;
+  const version = requestVersion;
   const s = await fetch(`/api/state/${threadId}`).then((r) => r.json()).catch(() => null);
-  if (!s?.status) return;
+  if (!s?.status || version !== requestVersion || drawer.open || document.activeElement.closest(".trip-form")) return;
   plan = pick(s);
   document.querySelectorAll(".examples").forEach((x) => x.remove());
   if (s.reply) addBot(s.reply);
