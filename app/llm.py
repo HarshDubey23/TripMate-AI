@@ -1,4 +1,5 @@
 """Language model access. Any OpenAI-compatible provider works (OpenRouter by default, Groq, OpenAI)."""
+
 import json
 import os
 import re
@@ -42,4 +43,7 @@ def extract_json(text: str) -> dict:
 
 def ask_json(system: str, prompt: str) -> dict:
     reply = get_llm().invoke([SystemMessage(content=system), HumanMessage(content=prompt)])
-    return extract_json(reply.content)
+    result = extract_json(reply.content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected a JSON object")
+    return result

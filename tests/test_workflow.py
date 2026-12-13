@@ -1,4 +1,6 @@
 """End-to-end tests of the LangGraph workflow with a fake model and offline tools."""
+
+import pytest
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
@@ -16,7 +18,9 @@ def run(graph, graph_input):
 
 def test_budget_loop_finds_cheaper_hotel_then_waits_for_approval(fake_llm):
     graph = build_graph(InMemorySaver())
-    nodes, snap = run(graph, {"messages": [HumanMessage("Plan 5 days in Goa for 2 from Delhi, budget Rs 50,000")]})
+    nodes, snap = run(
+        graph, {"messages": [HumanMessage("Plan 5 days in Goa for 2 from Delhi, budget Rs 50,000")]}
+    )
     v = snap.values
 
     # Parallel research, itinerary, one budget retry through the Stay Agent, then a pause for approval.
@@ -36,11 +40,19 @@ def test_budget_loop_finds_cheaper_hotel_then_waits_for_approval(fake_llm):
     assert any("estimate" in n for n in report["notes"])  # offline: prices are labelled as estimates
 
     # Itinerary dates are computed from the brief, one per day, in order.
-    assert [d["date"] for d in v["itinerary"]["days"]] == ["2027-01-15", "2027-01-16", "2027-01-17", "2027-01-18", "2027-01-19"]
+    assert [d["date"] for d in v["itinerary"]["days"]] == [
+        "2027-01-15",
+        "2027-01-16",
+        "2027-01-17",
+        "2027-01-18",
+        "2027-01-19",
+    ]
     # Failed APIs are reported, not hidden.
     assert v["destination_info"]["weather"]["available"] is False
     # RAG notes are only about the destination.
-    assert v["destination_info"]["guide"] and {g["destination"] for g in v["destination_info"]["guide"]} == {"Goa"}
+    assert v["destination_info"]["guide"] and {g["destination"] for g in v["destination_info"]["guide"]} == {
+        "Goa"
+    }
 
 
 def test_approval_saves_trip(fake_llm):
@@ -90,5 +102,50 @@ def test_budget_stops_after_three_rounds_when_nothing_fits(fake_llm):
 def test_brief_accepts_interests_as_text():
     # Real models (e.g. gpt-oss on Groq) sometimes send interests as one string.
     from app.state import TripBrief
-    assert TripBrief(interests="forts, street food and shopping").interests == ["forts", "street food", "shopping"]
+
+    assert TripBrief(interests="forts, street food and shopping").interests == [
+        "forts",
+        "street food",
+        "shopping",
+    ]
     assert TripBrief(interests=["beaches"]).interests == ["beaches"]
+
+
+def test_day_trip_skips_hotel_search_and_retry(fake_llm, monkeypatch):
+    from app import tools
+
+    fake_llm.brief.update(days=1, budget=1000)
+    monkeypatch.setattr(tools, "search_hotels", lambda *args: pytest.fail("Unexpected hotel lookup"))
+    nodes, snap = run(build_graph(InMemorySaver()), {"messages": [HumanMessage("One day in Goa")]})
+    assert nodes.count("stay") == 1
+    assert snap.values["hotels"]["day_trip"]
+    assert snap.values["budget_report"]["total_inr"] == 23400
+    assert snap.interrupts
+
+
+def test_invalid_calendar_date_stops_before_research(fake_llm):
+    fake_llm.brief.update(start_date="2027-02-30")
+    nodes, snap = run(build_graph(InMemorySaver()), {"messages": [HumanMessage("Goa in February")]})
+    assert nodes == ["supervisor"]
+    assert snap.values["status"] == "needs_info"
+
+
+def test_duplicate_days_are_repaired_once(monkeypatch):
+    from app import agents, llm
+
+    def day(number):
+        return dict(day=number, title="Goa", morning="Beach", afternoon="Fort", evening="Dinner")
+
+    replies = iter([{"days": [day(1), day(1)]}, {"days": [day(1), day(2)]}])
+    monkeypatch.setattr(llm, "ask_json", lambda *args: next(replies))
+    plan = agents.validated_itinerary("Two days", 2)
+    assert [item.day for item in plan.days] == [1, 2]
+
+
+def test_incomplete_schedule_cannot_be_approved(monkeypatch):
+    from app import agents, llm
+
+    replies = iter([{"days": []}, {"days": []}])
+    monkeypatch.setattr(llm, "ask_json", lambda *args: next(replies))
+    with pytest.raises(ValueError, match="Incomplete itinerary"):
+        agents.validated_itinerary("Two days", 2)

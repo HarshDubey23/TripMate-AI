@@ -1,6 +1,10 @@
 # TripMate AI
 
-**Multi-agent travel planning assistant.** One request, six agents, one checked plan.
+TripMate AI builds a daily itinerary, checks the group budget and pauses for approval. Six LangGraph workers coordinate the plan. A seventh node handles the human decision.
+
+[Open the planner](https://tripmate-ai-pszz.onrender.com) · [API playground](https://tripmate-ai-pszz.onrender.com/docs) · [Viva guide](docs/VIVA_GUIDE.md) · [UX audit](docs/FRONTEND_AUDIT.md)
+
+![TripMate landscape](static/india.webp)
 
 **Live demo:** https://tripmate-ai-pszz.onrender.com (free Render instance: the first visit after a quiet spell takes about a minute to wake up).
 
@@ -12,6 +16,19 @@ The same travel tools are also published as an **MCP server**, so Claude Desktop
 
 Team: Kartikey Kumar, Disha, Harsh Dubey, Naitik Kukreja.
 
+## Try one complete conversation
+
+1. Use the form or chat. If asked for missing details, reply in the same conversation.
+2. Check the sources. Historical weather and estimated prices have their own labels.
+3. Select **Change** and ask for a shorter trip. Review the updated dates and budget.
+4. Select **Approve & save**. Download the PDF or ICS file. Reopen the trip from **Saved trips** in the same browser.
+
+### Reproduce a budget decision
+
+The offline Goa fixture uses two people and five days. Flights cost ₹19,000 for the pair and daily expenses add ₹22,000. A ₹5,000 room for four nights brings the total to ₹61,000. The ₹50,000 limit leaves ₹9,000 for accommodation, so the next nightly cap is ₹2,250. Choosing a ₹2,000 room brings the revised total to ₹49,000. Live results will differ.
+
+One-day trips skip hotel lookup. If the cheapest available option still exceeds the budget, the app shows the gap. Run `python -m pytest -q tests/test_workflow.py -k budget_loop` to trace the offline example.
+
 ## Architecture
 
 ```mermaid
@@ -20,18 +37,20 @@ flowchart LR
     API --> G[LangGraph StateGraph<br/>shared TripState + SQLite checkpointer]
     subgraph Agents
       S[Supervisor] --> D[Destination] & T[Transport] & H[Stay]
-      D & T & H --> I[Itinerary] --> B[Budget]
+      D & T & H --> J[Join first research pass] --> I[Itinerary] --> B[Budget]
+      H -->|retry only| B
+      S -->|incomplete brief| Q[Ask for details and end turn]
       B -->|over budget, round < 3| H
-      B --> A[Human approval]
+      B -->|done checking| A[Human approval]
       A -->|changes requested| S
     end
-    G --- Agents
+    G --> S
     D --> OSM[OpenStreetMap geocoding] & OM[Open-Meteo weather] & GEO[Geoapify places] & RAG[FAISS travel-guide RAG]
     T --> SF[SerpApi Google Flights]
     H --> SH[SerpApi Google Hotels]
     B --> FX[Frankfurter currency]
     S & I --> LLM[LLM via OpenRouter / Groq]
-    A --> DB[(SQLite trip history)] --> X[PDF + .ics export]
+    A -->|approved| DB[(SQLite trip history)] --> X[PDF + .ics export]
     MCP[MCP server] --> TOOLS[same tools module]
 ```
 
@@ -72,23 +91,39 @@ mcp_server/
   client_demo.py  MCP client that starts the server over stdio and calls it
 data/guides/    travel guides (RAG source) and cost estimates
 static/         web interface (HTML, CSS, JavaScript)
-tests/          16 automated tests (fake LLM, no network)
+tests/          workflow, HTTP, MCP, exports and optional browser tests
 ```
 
 ## Run locally (Windows PowerShell)
 
-Python 3.11+ is required (developed with 3.13).
+Use Python 3.13 to match the Docker image. Run these commands in the repository root.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
-Copy-Item .env.example .env      # then put your LLM_API_KEY in .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Edit .env now. Choose one provider and its matching model.
 .\.venv\Scripts\python -m uvicorn app.main:app --port 8000
 ```
 
 Open http://127.0.0.1:8000. API docs: http://127.0.0.1:8000/docs.
 
 Only `LLM_API_KEY` is required. A free [Groq](https://console.groq.com/keys) key works: set `LLM_BASE_URL=https://api.groq.com/openai/v1` and `LLM_MODEL=openai/gpt-oss-120b`. Add `SERPAPI_API_KEY` for live flight and hotel prices and `GEOAPIFY_API_KEY` for nearby attractions. Weather, maps and currency need no key.
+
+## Follow a request through the API
+
+| Request | Purpose |
+| --- | --- |
+| `POST /api/chat` | Send a message and optional thread ID. Feedback on a pending draft resumes the workflow. |
+| `GET /api/state/{thread_id}` | Restore a browser's checkpoint. |
+| `POST /api/approve` | Resume a paused thread. A missing decision point returns HTTP 409. |
+| `GET /api/trips` | List approved plans for this browser. |
+| `GET /api/trips/{id}` | Read a saved trip. Append `/pdf` or `/ics` to export it. |
+| `GET /api/health` | See configured services. Provider quota and uptime require a real request. |
+
+The browser posts JSON with fetch and reads server-sent events. A **step** carries one node update. A **result** contains the final state for the turn. An **error** ends the attempt. Keep the same cookie jar for approval and exports.
+
+Checkpoints contain in-progress state, including messages. History receives a snapshot only after approval. A 30-day HTTP-only cookie separates browsers. Clearing it loses access to that session. Records created before session isolation have no browser owner. There is no cross-device login. Use fictional data for classroom demos.
 
 ## MCP server
 
@@ -128,6 +163,10 @@ Claude Desktop (`claude_desktop_config.json`):
 ```
 
 The tests replace the LLM with a scripted fake and block the network, so they are free and repeatable. They check the parallel fan-out, the budget loop (Goa: ₹61,000 draft → cheaper hotel → ₹49,000), the 3-round stop, approval and change requests, missing-detail questions, RAG filtering, API-key redaction, MCP tools and resources, the HTTP API and both exports.
+
+Install Chrome and run `python -m pip install playwright` in the project environment to include the three optional browser sizes. Run pytest again. Browser requests go through FastAPI TestClient with a scripted model. Invalid or duplicate itinerary days trigger one repair attempt before planning stops.
+
+For style checks, install Ruff and run `ruff check app tests mcp_server` and `ruff format --check app tests mcp_server`. The frontend uses plain HTML, CSS and JavaScript with packaged fonts. No Node build is needed.
 
 ## Deploy
 

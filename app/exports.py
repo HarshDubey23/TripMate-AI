@@ -1,4 +1,5 @@
 """Exports for an approved plan: a PDF summary and an .ics calendar file (one all-day event per day)."""
+
 from datetime import date, datetime, timedelta, timezone
 
 from fpdf import FPDF
@@ -7,7 +8,17 @@ from fpdf import FPDF
 def _latin(text) -> str:
     # The built-in PDF fonts cover Latin-1 only, so the rupee sign and emoji are replaced.
     text = str(text).replace("₹", "Rs ")
-    for bad, good in {"–": "-", "—": "-", "‑": "-", "\u202f": " ", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "..."}.items():
+    for bad, good in {
+        "–": "-",
+        "—": "-",
+        "‑": "-",
+        "\u202f": " ",
+        "‘": "'",
+        "’": "'",
+        "“": '"',
+        "”": '"',
+        "…": "...",
+    }.items():
         text = text.replace(bad, good)
     return text.encode("latin-1", "replace").decode("latin-1")
 
@@ -27,7 +38,9 @@ def plan_pdf(plan: dict) -> bytes:
         pdf.multi_cell(0, 5.5, _latin(text), new_x="LMARGIN", new_y="NEXT")
 
     heading(f"TripMate AI - {b['days']} days in {b['destination']}", 16)
-    line(f"From {b['origin']} | starts {b['start_date']} | {b['travellers']} traveller(s) | budget {b['budget']:,.0f} {b['currency']}")
+    line(
+        f"From {b['origin']} | starts {b['start_date']} | {b['travellers']} traveller(s) | budget {b['budget']:,.0f} {b['currency']}"
+    )
     pdf.ln(3)
 
     heading("Cost summary")
@@ -42,9 +55,13 @@ def plan_pdf(plan: dict) -> bytes:
     heading("Travel and stay")
     flight, hotel = plan["flights"]["selected"], plan["hotels"]["selected"]
     if flight:
-        line(f"Flight: {flight['airline']} - Rs {flight['price_per_person']:,.0f} per person (source: {plan['flights']['source']})")
+        line(
+            f"Flight: {flight['airline']} - Rs {flight['price_per_person']:,.0f} per person (source: {plan['flights']['source']})"
+        )
     if hotel:
-        line(f"Hotel: {hotel['name']} - Rs {hotel['price_per_night']:,.0f} per night (source: {plan['hotels']['source']})")
+        line(
+            f"Hotel: {hotel['name']} - Rs {hotel['price_per_night']:,.0f} per night (source: {plan['hotels']['source']})"
+        )
     pdf.ln(3)
 
     heading("Day-by-day itinerary")
@@ -59,7 +76,10 @@ def plan_pdf(plan: dict) -> bytes:
         for tip in plan["itinerary"]["tips"]:
             line(f"- {tip}")
     pdf.ln(2)
-    line("Prices change quickly: re-check them before booking. TripMate plans trips but does not book them.", "I")
+    line(
+        "Prices change quickly: re-check them before booking. TripMate plans trips but does not book them.",
+        "I",
+    )
     return bytes(pdf.output())
 
 

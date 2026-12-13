@@ -1,4 +1,5 @@
 """Optional browser regression tests. Install playwright and Chrome to enable them."""
+
 from urllib.parse import urlsplit
 
 import pytest
@@ -9,9 +10,10 @@ pw = pytest.importorskip("playwright.sync_api")
 
 @pytest.mark.parametrize("width", [320, 390, 1440])
 def test_planner_browser(width, fake_llm, monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver
+
     from app import main
     from app.graph import build_graph
-    from langgraph.checkpoint.memory import InMemorySaver
 
     monkeypatch.setattr(main, "graph", build_graph(InMemorySaver()))
     client = TestClient(main.app)
@@ -20,10 +22,14 @@ def test_planner_browser(width, fake_llm, monkeypatch):
     def serve(route):
         req = route.request
         path = urlsplit(req.url).path
-        response = client.request(req.method, path, content=req.post_data,
-                                  headers={"content-type": "application/json"})
-        route.fulfill(body=response.content, status=response.status_code,
-                      content_type=response.headers.get("content-type", "text/plain"))
+        response = client.request(
+            req.method, path, content=req.post_data, headers={"content-type": "application/json"}
+        )
+        route.fulfill(
+            body=response.content,
+            status=response.status_code,
+            content_type=response.headers.get("content-type", "text/plain"),
+        )
 
     with pw.sync_playwright() as p:
         try:

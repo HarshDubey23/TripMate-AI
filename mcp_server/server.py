@@ -9,11 +9,14 @@ It offers all three MCP primitives:
 Run:  python -m mcp_server.server          (stdio, for desktop clients)
       python -m mcp_server.server --http   (streamable HTTP on http://127.0.0.1:8001/mcp)
 """
+
 import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # lets "python mcp_server/server.py" import app
+sys.path.insert(
+    0, str(Path(__file__).resolve().parent.parent)
+)  # lets "python mcp_server/server.py" import app
 
 from dotenv import load_dotenv  # noqa: E402
 from mcp.server.fastmcp import FastMCP  # noqa: E402
@@ -34,7 +37,10 @@ def get_weather(destination: str, start_date: str, days: int) -> dict:
     location = tools.geocode(destination)
     if not location["available"]:
         return location
-    return {"location": location["name"], **tools.get_weather(location["lat"], location["lon"], start_date, days)}
+    return {
+        "location": location["name"],
+        **tools.get_weather(location["lat"], location["lon"], start_date, days),
+    }
 
 
 @mcp.tool()
@@ -63,7 +69,9 @@ def search_travel_guide(query: str, destination: str | None = None, k: int = 4) 
 
 
 @mcp.tool()
-def estimate_trip_cost(destination: str, days: int, travellers: int, flight_per_person: float, hotel_per_night: float) -> dict:
+def estimate_trip_cost(
+    destination: str, days: int, travellers: int, flight_per_person: float, hotel_per_night: float
+) -> dict:
     """Total trip cost in INR: flights + hotel (two people share a room) + daily spend estimate."""
     return tools.trip_cost(destination, days, travellers, flight_per_person, hotel_per_night)
 
@@ -77,19 +85,24 @@ def list_guides() -> str:
 @mcp.resource("guide://{destination}")
 def read_guide(destination: str) -> str:
     """The full travel guide for one destination, e.g. guide://goa."""
-    return rag.guide_text(destination) or f"No guide for {destination}. Available: {', '.join(rag.destinations())}"
+    return (
+        rag.guide_text(destination)
+        or f"No guide for {destination}. Available: {', '.join(rag.destinations())}"
+    )
 
 
 @mcp.prompt()
 def plan_trip(origin: str, destination: str, days: int, travellers: int, budget_inr: int) -> str:
     """A step-by-step trip-planning prompt that uses the tools above."""
     start = (date.today() + timedelta(days=30)).isoformat()
-    return (f"Plan a {days}-day trip from {origin} to {destination} for {travellers} people with a total budget of "
-            f"Rs {budget_inr}, starting {start} unless I say otherwise.\n"
-            "1. Read the travel guide (search_travel_guide) and the weather (get_weather).\n"
-            "2. Find flights (search_flights) and hotels (search_hotels).\n"
-            "3. Check the total with estimate_trip_cost; if it is over budget, pick a cheaper hotel and check again.\n"
-            "4. Give a day-by-day itinerary and a cost table. Use only prices returned by the tools.")
+    return (
+        f"Plan a {days}-day trip from {origin} to {destination} for {travellers} people with a total budget of "
+        f"Rs {budget_inr}, starting {start} unless I say otherwise.\n"
+        "1. Read the travel guide (search_travel_guide) and the weather (get_weather).\n"
+        "2. Find flights (search_flights) and hotels (search_hotels).\n"
+        "3. Check the total with estimate_trip_cost; if it is over budget, pick a cheaper hotel and check again.\n"
+        "4. Give a day-by-day itinerary and a cost table. Use only prices returned by the tools."
+    )
 
 
 if __name__ == "__main__":

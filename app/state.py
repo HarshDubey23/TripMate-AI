@@ -1,4 +1,6 @@
 """Shared data shapes: the trip brief the Supervisor builds and the TripState every agent reads and writes."""
+
+from datetime import date
 from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph.message import add_messages
@@ -20,6 +22,13 @@ class TripBrief(BaseModel):
     hotel_max_per_night: float | None = Field(None, gt=0)
     hotel_style: Literal["budget", "mid", "luxury"] | None = None
     notes: str = ""
+
+    @field_validator("start_date")
+    @classmethod
+    def calendar_date(cls, value):
+        if value:
+            date.fromisoformat(value)  # Reject impossible dates before starting research.
+        return value
 
     @field_validator("interests", mode="before")
     @classmethod

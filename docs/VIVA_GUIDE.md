@@ -9,6 +9,31 @@
 | Practical (new feature on the day) | 30 | ESE day | You add a use case to this codebase, live |
 | Individual viva | 30 | ESE day | Your own understanding, not the group's |
 
+## Individual rehearsal for 30 marks
+
+The college announced a 30-mark individual viva. Use this practice split to diagnose weak areas. The evaluator's sub-scores may differ.
+
+| Target | Practice marks | Evidence |
+| --- | ---: | --- |
+| Problem | 4 | State a user need, constraints and one failure case. |
+| Graph | 6 | Draw the parallel branches, join, hotel loop and approval interrupt. |
+| Model boundaries | 5 | Contrast brief extraction, schedule validation and deterministic costs. |
+| Retrieval and tools | 4 | Show a guide, a retrieved section, a source label and MCP. |
+| Debugging | 6 | Run the one-day, browser isolation and budget tests. |
+| Individual work | 5 | Demonstrate a change you made, a trade-off and a measurable next step. |
+
+### Opening answer
+
+“TripMate turns a travel brief into a cost-checked itinerary. A model reads the request and writes the schedule. Python handles the money. Three workers research destination, transport and stay in parallel. Once all three finish, the graph builds the itinerary and checks the cost. In the offline Goa example, changing only the hotel reduces the total from ₹61,000 to ₹49,000. The traveller can request changes or approve the result. Approval saves a snapshot for PDF and calendar export. The app makes no bookings.”
+
+### Follow-up questions
+
+- **Can a second browser open my plan?** The API scopes graph and history lookups to the current browser. Show the two-client test in tests/test_tools_mcp_api.py. Clearing the session cookie loses access.
+- **What happens with days 1, 1 and 3?** The sequence must equal the requested range. One repair is allowed. Another malformed response stops before approval.
+- **What survives a refresh?** SQLite checkpoints hold in-progress state. History holds approved snapshots. Ephemeral hosting can lose both on redeploy.
+- **What is the difference from [TriPlanner](https://github.com/itsapexdanav/TripPlaner-AI--A-multi-Agent-Travel-Planner-With-LangGraph)?** Its backend links flight, hotel, itinerary and final nodes sequentially. TripMate adds parallel research, a bounded hotel loop, clarification and an approval interrupt. Parallel calls can consume provider quota simultaneously.
+- **Why can a live demo differ from a passing test?** Provider inventory changes. An offline test fixes the input data so it can check the calculation exactly. Compare the source labels.
+
 ## The viva, expanded
 
 The viva is individual. Expect questions across six areas. For each, the examiner usually starts broad and then pushes one level deeper ("why?", "what if it fails?", "show me in the code").
@@ -74,6 +99,12 @@ The viva is individual. Expect questions across six areas. For each, the examine
 | Change the budget retry limit | `agents.py` `MAX_BUDGET_ROUNDS` | One constant; tests show the effect |
 
 Practise at least two of these before the exam, then run `python -m pytest -q`.
+
+## Three timed practical drills
+
+1. **Per-person PDF cost, 12 minutes.** In app/exports.py, add a line after the group total in plan_pdf. Divide total_inr by travellers and display two decimals. Show ₹24,500.00 for ₹49,000 split in two and ₹3,333.33 for ₹10,000 split in three. Explain why rounding individual shares before summing can lose a paisa.
+2. **Packing checklist, 25 minutes.** Add a typed packing field to TripState. Create a pure weather-based checklist with an unavailable-weather fallback. Replace itinerary → budget with itinerary → packing → budget. Keep the stay retry edge intact. Add the field to PLAN_KEYS, the step description and frontend PLAN_FIELDS. Render text nodes. Assert one packing step even when the hotel changes.
+3. **New guide, 15 minutes.** Add a Markdown guide with one city title and double-hash sections. Add sourced local estimates and a destination suggestion. Restart to rebuild the cached index. Query a relevant phrase, then another city. Assert that unrelated guide notes stay out. Explain why lexical retrieval can miss synonyms.
 
 ## Five-minute demo script
 

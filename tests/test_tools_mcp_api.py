@@ -1,4 +1,5 @@
 """Tools, RAG, MCP server, exports and the HTTP API."""
+
 import asyncio
 import json
 
@@ -37,13 +38,15 @@ def test_trip_cost_rooms_nights_and_total():
     assert cost["nights"] == 4 and cost["rooms"] == 2  # three people need two rooms
     assert cost["total"] == 30000 + 3000 * 4 * 2 + 2200 * 5 * 3
     one_day = tools.trip_cost("Goa", days=1, travellers=1, flight_per_person=0, hotel_per_night=1000)
-    assert one_day["nights"] == 1
+    assert one_day["nights"] == 0 and one_day["total"] == 2200
 
 
 def test_pick_hotel_prefers_rating_within_cap():
-    options = [{"name": "A", "price_per_night": 5000, "rating": 4.6},
-               {"name": "B", "price_per_night": 2500, "rating": 4.2},
-               {"name": "C", "price_per_night": 1800, "rating": 3.9}]
+    options = [
+        {"name": "A", "price_per_night": 5000, "rating": 4.6},
+        {"name": "B", "price_per_night": 2500, "rating": 4.2},
+        {"name": "C", "price_per_night": 1800, "rating": 3.9},
+    ]
     assert pick_hotel(options, None)["name"] == "A"
     assert pick_hotel(options, 3000)["name"] == "B"
     assert pick_hotel(options, 1000)["name"] == "C"  # nothing fits: cheapest
@@ -55,8 +58,11 @@ def test_pick_hotel_prefers_rating_within_cap():
 def test_failed_api_hides_the_key(monkeypatch):
     def server_error(url, params):
         request = httpx.Request("GET", "https://serpapi.com/search.json?api_key=SECRET123")
-        raise httpx.HTTPStatusError("boom https://serpapi.com/search.json?api_key=SECRET123", request=request,
-                                    response=httpx.Response(401, request=request))
+        raise httpx.HTTPStatusError(
+            "boom https://serpapi.com/search.json?api_key=SECRET123",
+            request=request,
+            response=httpx.Response(401, request=request),
+        )
 
     monkeypatch.setattr(tools, "_get", server_error)
     monkeypatch.setenv("SERPAPI_API_KEY", "SECRET123")
@@ -66,11 +72,20 @@ def test_failed_api_hides_the_key(monkeypatch):
 
 
 def test_live_flight_parsing_sorts_by_price(monkeypatch):
-    leg = lambda airline: {"airline": airline, "departure_airport": {"time": "2027-01-15 06:00"},  # noqa: E731
-                           "arrival_airport": {"time": "2027-01-15 08:30"}}
-    fake = {"best_flights": [{"price": 12000, "total_duration": 150, "flights": [leg("IndiGo")]}],
-            "other_flights": [{"price": 9800, "total_duration": 300, "flights": [leg("Air India"), leg("Air India")]},
-                              {"total_duration": 100, "flights": [leg("No price")]}]}
+    def leg(airline):
+        return {
+            "airline": airline,
+            "departure_airport": {"time": "2027-01-15 06:00"},
+            "arrival_airport": {"time": "2027-01-15 08:30"},
+        }
+
+    fake = {
+        "best_flights": [{"price": 12000, "total_duration": 150, "flights": [leg("IndiGo")]}],
+        "other_flights": [
+            {"price": 9800, "total_duration": 300, "flights": [leg("Air India"), leg("Air India")]},
+            {"total_duration": 100, "flights": [leg("No price")]},
+        ],
+    }
     monkeypatch.setattr(tools, "_get", lambda url, params: fake)
     monkeypatch.setenv("SERPAPI_API_KEY", "k")
     result = tools.search_flights("DEL", "GOI", "2027-01-15", "2027-01-19", "Goa")
@@ -83,12 +98,30 @@ def test_mcp_server_lists_and_calls_tools():
     from mcp_server.server import mcp
 
     names = {t.name for t in asyncio.run(mcp.list_tools())}
-    assert names == {"get_weather", "convert_currency", "search_flights", "search_hotels",
-                     "search_travel_guide", "estimate_trip_cost"}
-    content = asyncio.run(mcp.call_tool("estimate_trip_cost", {"destination": "Goa", "days": 5, "travellers": 2,
-                                                                   "flight_per_person": 9500, "hotel_per_night": 2000}))
+    assert names == {
+        "get_weather",
+        "convert_currency",
+        "search_flights",
+        "search_hotels",
+        "search_travel_guide",
+        "estimate_trip_cost",
+    }
+    content = asyncio.run(
+        mcp.call_tool(
+            "estimate_trip_cost",
+            {
+                "destination": "Goa",
+                "days": 5,
+                "travellers": 2,
+                "flight_per_person": 9500,
+                "hotel_per_night": 2000,
+            },
+        )
+    )
     assert json.loads(content[0].text)["total"] == 49000
-    content = asyncio.run(mcp.call_tool("get_weather", {"destination": "Goa", "start_date": "2027-01-15", "days": 99}))
+    content = asyncio.run(
+        mcp.call_tool("get_weather", {"destination": "Goa", "start_date": "2027-01-15", "days": 99})
+    )
     assert json.loads(content[0].text)["available"] is False
     guide = asyncio.run(mcp.read_resource("guide://kerala"))
     assert list(guide)[0].content.startswith("# Kerala")
@@ -99,8 +132,9 @@ def _events(response):
 
 
 def test_api_full_flow_with_exports(fake_llm, tmp_path, monkeypatch):
-    from app import main
     from langgraph.checkpoint.memory import InMemorySaver
+
+    from app import main
     from app.graph import build_graph
 
     monkeypatch.setattr(main, "graph", build_graph(InMemorySaver()))
@@ -110,7 +144,9 @@ def test_api_full_flow_with_exports(fake_llm, tmp_path, monkeypatch):
     assert client.get("/api/health").json()["status"] == "ok"
     assert "TripMate" in client.get("/").text
 
-    events = _events(client.post("/api/chat", json={"message": "Goa 5 days for 2 from Delhi, Rs 50k", "thread_id": "x"}))
+    events = _events(
+        client.post("/api/chat", json={"message": "Goa 5 days for 2 from Delhi, Rs 50k", "thread_id": "x"})
+    )
     steps = [e["node"] for e in events if e["type"] == "step"]
     result = events[-1]
     assert steps[0] == "supervisor" and steps[-1] == "budget"
@@ -134,9 +170,55 @@ def test_api_full_flow_with_exports(fake_llm, tmp_path, monkeypatch):
 
 
 def test_ics_escapes_special_characters():
-    plan = {"brief": {"destination": "Goa, India"},
-            "itinerary": {"days": [{"day": 1, "date": "2027-01-15", "title": "Forts; beaches", "morning": "a",
-                                    "afternoon": "b", "evening": "c"}]}}
+    plan = {
+        "brief": {"destination": "Goa, India"},
+        "itinerary": {
+            "days": [
+                {
+                    "day": 1,
+                    "date": "2027-01-15",
+                    "title": "Forts; beaches",
+                    "morning": "a",
+                    "afternoon": "b",
+                    "evening": "c",
+                }
+            ]
+        },
+    }
     ics = exports.plan_ics(plan, 1)
     assert "SUMMARY:Day 1: Forts\\; beaches" in ics and "LOCATION:Goa\\, India" in ics
     assert "DTEND;VALUE=DATE:20270116" in ics
+
+
+def test_browser_sessions_keep_drafts_history_and_exports_separate(fake_llm, monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app import main
+    from app.graph import build_graph
+
+    monkeypatch.setattr(main, "graph", build_graph(InMemorySaver()))
+    first, second = TestClient(main.app), TestClient(main.app)
+    first.get("/")
+    second.get("/")
+    body = {"thread_id": "demo"}
+    draft = _events(first.post("/api/chat", json={**body, "message": "Goa"}))[-1]
+    assert draft["thread_id"] == "demo"
+    assert second.get("/api/state/demo").json()["status"] is None
+    assert second.post("/api/approve", json=body).status_code == 409
+    trip_id = _events(first.post("/api/approve", json=body))[-1]["trip_id"]
+    assert first.get("/api/trips").json()[0]["id"] == trip_id
+    assert second.get("/api/trips").json() == []
+    for suffix in ("", "/pdf", "/ics"):
+        assert second.get(f"/api/trips/{trip_id}{suffix}").status_code == 404
+
+
+def test_provider_details_are_not_streamed(monkeypatch):
+    from app import llm, main
+
+    def broken(*args):
+        raise RuntimeError("private-provider-detail")
+
+    monkeypatch.setattr(llm, "ask_json", broken)
+    event = _events(TestClient(main.app).post("/api/chat", json={"message": "Goa"}))[-1]
+    assert event["type"] == "error"
+    assert "private-provider-detail" not in event["message"]
