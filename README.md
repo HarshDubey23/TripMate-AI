@@ -47,6 +47,8 @@ Design rules from our CA-2 proposal, and where they live in the code:
 - **Prices only from tools.** The LLM is used only by the Supervisor and Itinerary agents and is told not to mention prices. All numbers come from `app/tools.py`.
 - **Survives an API failure.** Every tool returns `{"available": false, "error": ...}` instead of raising; the plan still completes and the UI shows what was unavailable. Without a SerpApi key, prices are clearly labelled estimates.
 - **Stops after 3 rounds.** `MAX_BUDGET_ROUNDS = 3` in `app/agents.py`; retries reuse the hotel list already fetched, so they cost no API quota.
+- **Easy to start.** A short form (from, to, date, days, people, budget, interests) or plain words in Hindi, English or Hinglish. Asking for a change ("3 din kar do, sasta hotel") re-plans with the same agents.
+- **Plan prints live.** Each agent's result streams to the page as soon as it finishes (server-sent events carry the plan data per step), so the weather, flights and hotel appear before the itinerary is written.
 - **User in control.** LangGraph `interrupt()` pauses the graph at the approval node; the state is saved by the checkpointer until the user approves or asks for changes.
 - **Keys stay in `.env`.** Never sent to the browser; error messages carry only status codes so keys in URLs cannot leak.
 
@@ -68,7 +70,7 @@ mcp_server/
   client_demo.py  MCP client that starts the server over stdio and calls it
 data/guides/    travel guides (RAG source) and cost estimates
 static/         web interface (HTML, CSS, JavaScript)
-tests/          15 automated tests (fake LLM, no network)
+tests/          16 automated tests (fake LLM, no network)
 ```
 
 ## Run locally (Windows PowerShell)
@@ -84,7 +86,7 @@ Copy-Item .env.example .env      # then put your LLM_API_KEY in .env
 
 Open http://127.0.0.1:8000. API docs: http://127.0.0.1:8000/docs.
 
-Only `LLM_API_KEY` is required. A free [Groq](https://console.groq.com/keys) key works: set `LLM_BASE_URL=https://api.groq.com/openai/v1` and `LLM_MODEL=llama-3.3-70b-versatile`. Add `SERPAPI_API_KEY` for live flight and hotel prices and `GEOAPIFY_API_KEY` for nearby attractions. Weather, maps and currency need no key.
+Only `LLM_API_KEY` is required. A free [Groq](https://console.groq.com/keys) key works: set `LLM_BASE_URL=https://api.groq.com/openai/v1` and `LLM_MODEL=openai/gpt-oss-120b`. Add `SERPAPI_API_KEY` for live flight and hotel prices and `GEOAPIFY_API_KEY` for nearby attractions. Weather, maps and currency need no key.
 
 ## MCP server
 

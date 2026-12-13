@@ -85,3 +85,10 @@ def test_budget_stops_after_three_rounds_when_nothing_fits(fake_llm):
     assert report["within_budget"] is False and "Still over budget" in report["action"]
     assert snap.values["hotels"]["selected"]["price_per_night"] == 2000  # cheapest option left
     assert snap.interrupts
+
+
+def test_brief_accepts_interests_as_text():
+    # Real models (e.g. gpt-oss on Groq) sometimes send interests as one string.
+    from app.state import TripBrief
+    assert TripBrief(interests="forts, street food and shopping").interests == ["forts", "street food", "shopping"]
+    assert TripBrief(interests=["beaches"]).interests == ["beaches"]

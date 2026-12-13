@@ -30,7 +30,7 @@ The viva is individual. Expect questions across six areas. For each, the examine
 - Where is the LLM used, and where deliberately not? *Supervisor (understanding the request) and Itinerary (writing the plan). Not for prices, weather or the budget sum: those are tools and code, so they cannot be hallucinated.*
 - How do you get structured output? *The prompt asks for JSON with exact keys; `extract_json` handles plain JSON, ```json fences and extra text; Pydantic (`TripBrief`, `Itinerary`) validates types and ranges.*
 - What if the model returns bad data? *Validation fails → the Supervisor asks the user to restate; itinerary dates are recomputed in code, never trusted from the model.*
-- Which model and why? *gpt-4o-mini via OpenRouter (cheap, good JSON); any OpenAI-compatible provider works by changing `LLM_BASE_URL`/`LLM_MODEL`, e.g. Groq's free llama-3.3-70b.*
+- Which model and why? *gpt-4o-mini via OpenRouter (cheap, good JSON); any OpenAI-compatible provider works by changing `LLM_BASE_URL`/`LLM_MODEL`, e.g. Groq's free openai/gpt-oss-120b.*
 - Temperature 0.3: why? *Mostly factual, structured output; low randomness.*
 
 ### 4. RAG and MCP

@@ -48,6 +48,8 @@ def test_pick_hotel_prefers_rating_within_cap():
     assert pick_hotel(options, 3000)["name"] == "B"
     assert pick_hotel(options, 1000)["name"] == "C"  # nothing fits: cheapest
     assert pick_hotel([], None) is None
+    assert pick_hotel(options, None, "budget")["name"] == "C"  # "sasta hotel" means the cheapest
+    assert pick_hotel(options, 3000, "luxury")["name"] == "B"  # the dearest that still fits the cap
 
 
 def test_failed_api_hides_the_key(monkeypatch):
@@ -112,6 +114,9 @@ def test_api_full_flow_with_exports(fake_llm, tmp_path, monkeypatch):
     steps = [e["node"] for e in events if e["type"] == "step"]
     result = events[-1]
     assert steps[0] == "supervisor" and steps[-1] == "budget"
+    by_node = {e["node"]: e["data"] for e in events if e["type"] == "step"}
+    assert by_node["transport"]["flights"]["selected"]["price_per_person"] == 9500  # sections stream live
+    assert "messages" not in by_node["supervisor"]  # only plain plan data is sent
     assert result["type"] == "result" and result["status"] == "awaiting_approval"
     assert result["budget_report"]["total_inr"] == 49000
 

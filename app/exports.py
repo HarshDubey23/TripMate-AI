@@ -6,7 +6,10 @@ from fpdf import FPDF
 
 def _latin(text) -> str:
     # The built-in PDF fonts cover Latin-1 only, so the rupee sign and emoji are replaced.
-    return str(text).replace("₹", "Rs ").replace("–", "-").replace("—", "-").encode("latin-1", "replace").decode("latin-1")
+    text = str(text).replace("₹", "Rs ")
+    for bad, good in {"–": "-", "—": "-", "‑": "-", "\u202f": " ", "‘": "'", "’": "'", "“": '"', "”": '"', "…": "..."}.items():
+        text = text.replace(bad, good)
+    return text.encode("latin-1", "replace").decode("latin-1")
 
 
 def plan_pdf(plan: dict) -> bytes:

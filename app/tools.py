@@ -184,7 +184,7 @@ def trip_cost(destination: str, days: int, travellers: int, flight_per_person: f
     daily = costs_for(destination)["daily_spend_per_person"]
     lines = {
         "Flights (round trip)": round(flight_per_person * travellers),
-        f"Hotel ({nights} nights x {rooms} room{'s' if rooms > 1 else ''})": round(hotel_per_night * nights * rooms),
+        f"Hotel ({nights} night{'s' if nights > 1 else ''} x {rooms} room{'s' if rooms > 1 else ''})": round(hotel_per_night * nights * rooms),
         "Food, local travel and entry fees (estimate)": round(daily * days * travellers),
     }
     return {"lines": lines, "total": sum(lines.values()), "nights": nights, "rooms": rooms}

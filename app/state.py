@@ -1,8 +1,8 @@
 """Shared data shapes: the trip brief the Supervisor builds and the TripState every agent reads and writes."""
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TripBrief(BaseModel):
@@ -18,7 +18,23 @@ class TripBrief(BaseModel):
     currency: str = "INR"
     interests: list[str] = []
     hotel_max_per_night: float | None = Field(None, gt=0)
+    hotel_style: Literal["budget", "mid", "luxury"] | None = None
     notes: str = ""
+
+    @field_validator("interests", mode="before")
+    @classmethod
+    def _split_interests(cls, v):
+        # Some models send "forts, street food" instead of a list.
+        if isinstance(v, str):
+            return [x.strip() for x in v.replace(" and ", ",").split(",") if x.strip()]
+        return v
+
+    @field_validator("hotel_style", mode="before")
+    @classmethod
+    def _known_style(cls, v):
+        # An unexpected word from the model should not block the whole brief.
+        v = str(v).strip().lower() if v else None
+        return v if v in ("budget", "mid", "luxury") else None
 
 
 class TripState(TypedDict, total=False):

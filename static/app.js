@@ -1,38 +1,176 @@
-// TripMate AI frontend: sends chat messages, streams agent progress (server-sent events) and renders the plan.
-// All model and API text is inserted with textContent, never innerHTML, so it cannot inject HTML.
-const $ = (sel) => document.querySelector(sel);
-let threadId = localStorage.getItem("tripmate-thread");
-let busy = false;
+// TripMate AI frontend.
+// Streams agent progress (server-sent events) and prints the plan section by section as each agent finishes.
+// Model and API text is only ever inserted as text (never innerHTML), so it cannot inject markup.
+"use strict";
 
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  for (const child of children.flat()) if (child != null) node.append(child);
+const $ = (sel) => document.querySelector(sel);
+const AGENTS = ["supervisor", "destination", "transport", "stay", "itinerary", "budget"];
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+let threadId = localStorage.getItem("tripmate-thread");
+let plan = null;          // everything the agents have produced for the current run
+let busy = false;
+const printed = new Map(); // section -> signature already on the sheet (drives the impression animation)
+
+// ---------- small helpers ----------
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) node.append(kid);
   return node;
 }
-const rs = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
-const NAMES = { supervisor: "Supervisor", destination: "Destination", transport: "Transport", stay: "Stay",
-                itinerary: "Itinerary", budget: "Budget", approval: "Approval" };
+function icon(id, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  if (cls) svg.setAttribute("class", cls);
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", `#${id}`);
+  svg.append(use);
+  return svg;
+}
+const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const rs = (n) => inr.format(Math.round(n || 0));
+const asDate = (iso) => new Date(`${iso}T00:00:00`);
+const fmtDay = (iso) => asDate(iso).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+const fmtShort = (iso) => asDate(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+function dateRange(start, days) {
+  const a = asDate(start);
+  const b = new Date(a); b.setDate(a.getDate() + days - 1);
+  const year = b.getFullYear();
+  if (a.getMonth() === b.getMonth()) return `${a.getDate()}–${b.getDate()} ${b.toLocaleDateString("en-IN", { month: "short" })} ${year}`;
+  return `${fmtShort(start)} – ${b.toLocaleDateString("en-IN", { day: "numeric", month: "short" })} ${year}`;
+}
+const runNo = (id) => `TM-${String(id).padStart(3, "0")}`;
 
-function addMessage(kind, text) {
-  $("#messages").append(el("div", { className: `msg ${kind}`, textContent: text }));
-  $("#messages").lastChild.scrollIntoView({ block: "nearest" });
+// ---------- pass strip (one carved block per agent) ----------
+const defaultPassText = Object.fromEntries(
+  [...document.querySelectorAll(".pass")].map((li) => [li.dataset.agent, li.querySelector(".pass-state").textContent]));
+
+function setPass(agent, state, text, again = false) {
+  const li = document.querySelector(`.pass[data-agent="${agent}"]`);
+  li.classList.remove("is-working", "is-done", "is-again");
+  if (state) li.classList.add(`is-${state}`);
+  if (again) li.classList.add("is-again");
+  li.querySelector(".pass-state").textContent = text ?? defaultPassText[agent];
+}
+function resetPasses() { AGENTS.forEach((a) => setPass(a, null)); }
+const isDone = (agent) => document.querySelector(`.pass[data-agent="${agent}"]`).classList.contains("is-done");
+
+function passText(agent, p) {
+  if (agent === "supervisor") return p.status === "needs_info" ? "Needs details" : `${p.brief.days} days · ${p.brief.travellers} pax`;
+  if (agent === "destination") {
+    const w = p.destination_info.weather;
+    return !w.available ? "Weather unavailable" : w.basis.startsWith("Live") ? "Live forecast" : "Last year's weather";
+  }
+  if (agent === "transport") {
+    const s = p.flights.selected;
+    return s ? `${rs(s.price_per_person)} / person${p.flights.estimate ? " est." : ""}` : "No fares found";
+  }
+  if (agent === "stay") { const h = p.hotels.selected; return h ? `${rs(h.price_per_night)} / night` : "No hotel found"; }
+  if (agent === "itinerary") return `${p.itinerary.days.length} days planned`;
+  const r = p.budget_report;
+  return r.within_budget === true ? "Within budget" : r.within_budget === false ? "Over budget" : "Not checked";
 }
 
+// Show a finished plan (restored or saved) with every block printed.
+function passesFromPlan(p) {
+  resetPasses();
+  if (!p?.brief) return;
+  setPass("supervisor", "done", passText("supervisor", p));
+  for (const [agent, key] of [["destination", "destination_info"], ["transport", "flights"], ["stay", "hotels"], ["itinerary", "itinerary"], ["budget", "budget_report"]]) {
+    if (p[key]) setPass(agent, "done", passText(agent, p), agent === "stay" && p.budget_report?.round > 0);
+  }
+}
+
+function advancePasses(node, data) {
+  if (node === "supervisor") {
+    resetPasses();
+    setPass("supervisor", "done", passText("supervisor", plan));
+    if (plan.status !== "needs_info") ["destination", "transport", "stay"].forEach((a) => setPass(a, "working", "Working…"));
+    return;
+  }
+  if (node === "stay") {
+    const again = plan.budget_report?.retry === true;
+    setPass("stay", "done", again ? `Cheaper: ${passText("stay", plan)}` : passText("stay", plan), again);
+    if (again) setPass("budget", "working", "Re-checking…");
+  } else if (["destination", "transport", "itinerary"].includes(node)) {
+    setPass(node, "done", passText(node, plan));
+  } else if (node === "budget") {
+    const r = data.budget_report;
+    if (r.retry) {
+      setPass("budget", "done", `Over · retry ${r.round + 1} of 3`);
+      setPass("stay", "working", "Finding a cheaper hotel…", true);
+    } else setPass("budget", "done", passText("budget", plan));
+  }
+  if (["destination", "transport", "stay"].every(isDone) && !isDone("itinerary") && !plan.itinerary) setPass("itinerary", "working", "Writing the days…");
+  if (node === "itinerary") setPass("budget", "working", "Adding it up…");
+}
+
+// ---------- conversation ----------
+function scrollChat() { const m = $("#messages"); m.scrollTop = m.scrollHeight; }
+function addUser(text) { $("#messages").append(el("li", { class: "msg msg-user", text })); scrollChat(); }
+function addBot(text, error = false) {
+  const body = el("div", { text });
+  const li = el("li", { class: `msg msg-bot${error ? " msg-error" : ""}` }, icon(error ? "i-alert" : "b-supervisor"), body);
+  $("#messages").append(li);
+  scrollChat();
+  return { li, body };
+}
+function greet() {
+  const { li } = addBot("Hi! Fill in the form, or just tell me your trip here in your own words. I'll ask if anything is missing.");
+  li.append(el("div", { class: "examples", style: "grid-column:2;margin-top:.6rem" },
+    EXAMPLES.map((t) => el("button", { class: "example", type: "button", text: t, onclick: () => send(t) }))));
+}
+const EXAMPLES = [
+  "Goa from Delhi, 5 days, 2 people, ₹50,000, beaches and local food",
+  "4 friends, Mumbai to Jaipur, 3 days in February, ₹60k, forts and street food",
+  "Solo trip to Rishikesh from Delhi next month, 2 days, under ₹15,000",
+];
+
+let log = null; // the run log of the turn in progress
+function startLog() {
+  const phone = matchMedia("(max-width: 860px)").matches;
+  const { li, body } = addBot(`On it! Your plan is appearing ${phone ? "above" : "on the right"}.`);
+  if (phone) $("#passes").scrollIntoView({ behavior: "smooth", block: "start" });
+  const list = el("ol");
+  const details = el("details", { class: "runlog", open: true }, el("summary", {}, icon("i-plus"), el("span", { text: "Show steps" })), list);
+  li.append(details);
+  log = { body, list, details, steps: 0 };
+}
+function logStep(ev) {
+  if (!log) return;
+  log.steps += 1;
+  const again = ev.node === "budget" && ev.data?.budget_report?.retry;
+  log.list.append(el("li", { class: again ? "again" : "" }, icon(`b-${AGENTS.includes(ev.node) ? ev.node : "budget"}`), el("span", { text: ev.text })));
+  log.details.querySelector("summary span").textContent = `Show steps (${log.steps})`;
+  scrollChat();
+}
+
+// ---------- streaming ----------
 function setBusy(on) {
   busy = on;
   $("#send").disabled = on;
-  $("#send").replaceChildren(on ? el("span", { className: "spinner" }) : "Send", on ? " Working" : "");
-  document.querySelectorAll(".approve").forEach((b) => (b.disabled = on));
+  $("#send-label").textContent = on ? "Planning" : "Send";
+  document.querySelectorAll(".btn-plan").forEach((b) => (b.disabled = on));
+  document.querySelectorAll("[data-approve]").forEach((b) => (b.disabled = on));
 }
 
-async function streamPost(url, body) {
+async function stream(url, body) {
   setBusy(true);
-  $("#timeline").replaceChildren(el("li", { className: "working", textContent: "Supervisor is reading your request..." }));
+  startLog();
+  renderPlan();
   try {
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(typeof err.detail === "string" ? err.detail : `Request failed (${res.status})`);
+      const detail = Array.isArray(err.detail) ? "Please write between 1 and 2000 characters." : err.detail;
+      throw new Error(detail || `The server answered ${res.status}.`);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -41,175 +179,424 @@ async function streamPost(url, body) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split("\n\n");
-      buffer = events.pop();
-      for (const raw of events) if (raw.startsWith("data: ")) handleEvent(JSON.parse(raw.slice(6)));
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop();
+      for (const chunk of chunks) if (chunk.startsWith("data: ")) onEvent(JSON.parse(chunk.slice(6)));
     }
   } catch (e) {
-    addMessage("error", e.message);
+    fail(e.message === "Failed to fetch" ? "Can't reach the TripMate server. Is it running?" : e.message);
   } finally {
-    $("#timeline .working")?.remove();
     setBusy(false);
+    if (log) log.details.open = false;
+    log = null;
+    document.querySelectorAll(".pass.is-working").forEach((li) => setPass(li.dataset.agent, null, "Stopped"));
+    renderPlan();
   }
 }
 
-function handleEvent(ev) {
+function fail(message) {
+  if (log) { log.body.textContent = message; log.body.parentElement.classList.add("msg-error"); }
+  else addBot(message, true);
+}
+
+function onEvent(ev) {
   if (ev.type === "step") {
-    $("#timeline .working")?.remove();
-    $("#timeline").append(el("li", { textContent: ev.text }));
+    logStep(ev);
+    plan ||= {};
+    if (ev.node === "supervisor" && ev.data.status === "planning") {
+      for (const k of ["destination_info", "flights", "hotels", "itinerary", "budget_report", "trip_id"]) delete plan[k];
+    }
+    Object.assign(plan, ev.data);
+    advancePasses(ev.node, ev.data);
+    renderPlan();
   } else if (ev.type === "result") {
     threadId = ev.thread_id;
     localStorage.setItem("tripmate-thread", threadId);
-    if (ev.reply) addMessage("bot", ev.reply);
-    if (ev.itinerary && ev.budget_report && ev.status !== "needs_info") renderPlan(ev);
-    if (ev.status === "approved") loadTrips();
+    plan = pick(ev);
+    if (log && ev.reply) log.body.textContent = ev.reply;
+    if (ev.status === "approved") loadRuns();
   } else if (ev.type === "error") {
-    addMessage("error", ev.message);
+    fail(ev.message);
   }
 }
+const PLAN_FIELDS = ["brief", "status", "destination_info", "flights", "hotels", "itinerary", "budget_report", "trip_id"];
+const pick = (s) => Object.fromEntries(PLAN_FIELDS.map((k) => [k, s[k]]).filter(([, v]) => v != null));
 
-function budgetBadge(r) {
-  if (r.within_budget === true) return el("span", { className: "badge good", textContent: "Within budget" });
-  if (r.within_budget === false) return el("span", { className: "badge bad", textContent: "Over budget" });
-  return el("span", { className: "badge warn", textContent: "Budget not checked" });
+function send(text) {
+  text = text.trim();
+  if (!text || busy) return;
+  addUser(text);
+  $("#input").value = "";
+  document.querySelectorAll(".examples").forEach((x) => x.remove());
+  stream("/api/chat", { message: text, thread_id: threadId });
 }
 
-function source(data) {
-  return el("p", { className: "source", textContent: `Source: ${data.source || "n/a"}${data.fetched_at ? " · fetched " + data.fetched_at : ""}` });
+// ---------- the sheet ----------
+function impress(key, signature, node) {
+  if (printed.get(key) !== signature) { node.classList.add("impress"); printed.set(key, signature); }
+  return node;
+}
+function waiting(text, agent) { return el("p", { class: "waiting" }, icon(`b-${agent}`), text); }
+function title(text, small) { return el("h2", { class: "section-title" }, text, small ? el("small", {}, small) : null); }
+
+function renderPlan() {
+  const root = $("#plan");
+  if (!plan?.brief) { root.replaceChildren(busy ? waitingIntro() : intro()); return; }
+  const p = plan, b = p.brief;
+  const parts = [head(p)];
+  if (p.status === "needs_info") parts.push(briefChecklist(b));
+  else {
+    parts.push(...sections(p));
+    if (p.itinerary || p.destination_info) parts.push(lowerSection(p));
+  }
+  root.replaceChildren(...parts);
 }
 
-function renderPlan(s) {
-  const b = s.brief, r = s.budget_report, info = s.destination_info, approved = s.status === "approved";
-  $("#examples").hidden = true;
+// The sheet's sections; any an agent has not delivered yet stay unprinted and name who prints them.
+function sections(p) {
+  return [
+    p.budget_report ? impress("budget", `${p.budget_report.total_inr}|${p.budget_report.round}`, budgetSection(p.budget_report))
+      : el("section", {}, title("Budget check"), el("div", { class: "budget-bar unprinted" }), waiting("Budget Agent: adds up every rupee once flights, hotel and days are in", "budget")),
+    el("div", { class: "cols" },
+      p.destination_info ? impress("weather", "w", weatherCol(p.destination_info.weather)) : el("section", { class: "col" }, title("Weather"), waiting("Destination Agent: forecast, places and guide notes", "destination")),
+      p.flights ? impress("flights", "f", flightsCol(p.flights)) : el("section", { class: "col" }, title("Flights"), waiting("Transport Agent: round-trip fares", "transport")),
+      p.hotels ? impress("stay", p.hotels.selected?.name || "-", stayCol(p.hotels)) : el("section", { class: "col" }, title("Stay"), waiting("Stay Agent: a hotel that fits the budget", "stay"))),
+    p.itinerary ? impress("days", "d", daysSection(p.itinerary, p.brief))
+      : el("section", {}, title("Day by day"), waiting("Itinerary Agent: morning, afternoon and evening for every day", "itinerary")),
+  ];
+}
 
-  const actions = approved && s.trip_id
-    ? el("div", { className: "actions" },
-        el("a", { className: "secondary", href: `/api/trips/${s.trip_id}/pdf`, textContent: "Download PDF" }),
-        el("a", { className: "secondary", href: `/api/trips/${s.trip_id}/ics`, textContent: "Add to calendar" }))
-    : s.status === "awaiting_approval"
-      ? el("div", { className: "actions" },
-          el("button", { className: "primary approve", type: "button", textContent: "Approve plan",
-                         onclick: () => { addMessage("user", "Approve"); streamPost("/api/approve", { thread_id: threadId }); } }),
-          el("span", { className: "hint", textContent: "or type the changes you want in the chat" }))
-      : null;
+// A border printed from the six agent blocks, as a dabu printer repeats a block along the cloth.
+function printBand(fresh) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", `print-band${fresh ? " reveal" : ""}`);
+  svg.setAttribute("aria-hidden", "true");
+  const rect = document.createElementNS(SVG_NS, "rect");
+  for (const [k, v] of Object.entries({ width: "100%", height: "100%", fill: "url(#p-band)" })) rect.setAttribute(k, v);
+  svg.append(rect);
+  return svg;
+}
 
-  const head = el("div", { className: "plan-head" },
+// ---------- the trip form: the easy way in ----------
+const PLACES = ["Goa", "Jaipur", "Manali", "Kerala", "Udaipur", "Rishikesh", "Varanasi", "Mumbai"];
+const INTERESTS = ["Beaches", "Local food", "Forts & history", "Nature", "Adventure", "Temples", "Shopping", "Nightlife"];
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+function field(label, input, cls = "") {
+  return el("label", { class: `field ${cls}` }, el("span", { class: "field-label", text: label }), input);
+}
+function stepper(name, value, min, max, label) {
+  const input = el("input", { type: "number", name, value, min, max, required: true, inputmode: "numeric" });
+  const step = (d) => { input.value = Math.min(max, Math.max(min, (Number(input.value) || min) + d)); };
+  return el("div", { class: "field stepper-field" }, el("span", { class: "field-label", text: label }),
+    el("div", { class: "stepper" },
+      el("button", { type: "button", "aria-label": `Fewer ${label.toLowerCase()}`, onclick: () => step(-1) }, icon("i-minus")),
+      input,
+      el("button", { type: "button", "aria-label": `More ${label.toLowerCase()}`, onclick: () => step(1) }, icon("i-plus"))));
+}
+
+function tripForm() {
+  const last = JSON.parse(localStorage.getItem("tripmate-form") || "{}");
+  const soon = new Date(); soon.setDate(soon.getDate() + 30);
+  const budget = el("input", { type: "number", name: "budget", min: 1000, step: 500, required: true, inputmode: "numeric", placeholder: "40000", value: last.budget || "" });
+  const chosen = new Set(last.interests || []);
+  const form = el("form", { class: "trip-form", id: "trip-form", novalidate: true },
+    field("From", el("input", { name: "from", required: true, autocomplete: "address-level2", placeholder: "Delhi", value: last.from || "" }), "half"),
+    field("To", el("input", { name: "to", required: true, list: "places", placeholder: "Goa", value: "" }), "half"),
+    el("datalist", { id: "places" }, PLACES.map((p) => el("option", { value: p }))),
+    field("Start date", el("input", { type: "date", name: "date", required: true, min: isoDate(new Date()), value: isoDate(soon) }), "third"),
+    stepper("days", last.days || 4, 1, 30, "Days"),
+    stepper("people", last.people || 2, 1, 20, "People"),
+    el("div", { class: "field full" },
+      el("label", { class: "field-label", for: "f-budget", text: "Total budget for everyone (₹)" }),
+      el("div", { class: "budget-row" }, Object.assign(budget, { id: "f-budget" }),
+        [["₹25k", 25000], ["₹50k", 50000], ["₹1 lakh", 100000]].map(([t, v]) =>
+          el("button", { type: "button", class: "chip", text: t, onclick: () => { budget.value = v; } })))),
+    el("fieldset", { class: "field full" }, el("legend", { class: "field-label", text: "What do you enjoy? (optional)" }),
+      el("div", { class: "chips" }, INTERESTS.map((i) => el("button", {
+        type: "button", class: "chip", "aria-pressed": String(chosen.has(i)), text: i,
+        onclick: (e) => { const on = e.currentTarget.getAttribute("aria-pressed") !== "true"; e.currentTarget.setAttribute("aria-pressed", on); on ? chosen.add(i) : chosen.delete(i); } })))),
+    field("Anything else? (optional)", el("input", { name: "notes", placeholder: "e.g. vegetarian food, travelling with parents" }), "full"),
+    el("p", { class: "form-error full", id: "form-error", role: "alert" }),
+    el("div", { class: "form-actions full" },
+      el("button", { class: "btn-plan", type: "submit" }, "Plan my trip", icon("i-send")),
+      el("span", { class: "form-note", text: "Takes about 10–30 seconds. Nothing is booked." })));
+
+  form.addEventListener("input", () => { $("#form-error").textContent = ""; });
+  form.addEventListener("click", (e) => { if (e.target.closest(".chip")) $("#form-error").textContent = ""; });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    const missing = [["from", "where you start"], ["to", "where you want to go"], ["date", "a start date"], ["budget", "your budget"]]
+      .filter(([k]) => !String(f[k] || "").trim()).map(([, t]) => t);
+    if (missing.length) {
+      $("#form-error").textContent = `Please add ${missing.join(", ")}.`;
+      form.querySelector(`[name="${["from", "to", "date", "budget"].find((k) => !String(f[k] || "").trim())}"]`).focus();
+      return;
+    }
+    const interests = [...chosen];
+    localStorage.setItem("tripmate-form", JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests }));
+    const people = Number(f.people);
+    const text = `Plan a ${f.days}-day trip from ${f.from.trim()} to ${f.to.trim()} starting ${f.date} for ${people} ${people > 1 ? "people" : "person"}. ` +
+      `Total budget ₹${Number(f.budget).toLocaleString("en-IN")}.` +
+      (interests.length ? ` We enjoy ${interests.join(", ").toLowerCase()}.` : "") + (f.notes.trim() ? ` ${f.notes.trim()}` : "");
+    threadId = null; // a form always starts a fresh trip
+    localStorage.removeItem("tripmate-thread");
+    send(text);
+  });
+  return form;
+}
+
+function intro() {
+  return el("section", { class: "intro" },
+    el("h1", { text: "Where to next?" }),
+    el("p", { text: "Fill in the basics. Six AI agents check the weather, fares, hotels and your budget, then give you a day-by-day plan to approve." }),
+    tripForm());
+}
+function waitingIntro() {
+  return el("section", { class: "intro" },
+    el("h1", { text: "Planning your trip…" }),
+    el("p", { text: "Reading your request. The plan appears here piece by piece as each agent finishes." }));
+}
+
+function head(p) {
+  const b = p.brief;
+  const facts = [
+    p.status === "approved" && p.trip_id ? runNo(p.trip_id) : null,
+    b.origin && b.destination ? `${b.origin} → ${b.destination}` : null,
+    b.start_date && b.days ? dateRange(b.start_date, b.days) : null,
+    `${b.travellers} traveller${b.travellers > 1 ? "s" : ""}`,
+    b.interests?.length ? b.interests.join(", ") : null,
+  ].filter(Boolean);
+  return el("header", { class: "trip-head" },
     el("div", {},
-      el("h2", { textContent: `${b.days} days in ${b.destination}` }),
-      el("p", { textContent: `From ${b.origin} · starts ${b.start_date} · ${b.travellers} traveller(s) · interests: ${b.interests.join(", ") || "general"}` })),
-    el("div", { className: "actions" }, budgetBadge(r), approved ? el("span", { className: "badge good", textContent: "Approved" }) : null),
-    actions);
-
-  // Budget
-  const pct = r.budget_inr ? Math.min(100, (r.total_inr / r.budget_inr) * 100) : 0;
-  const budgetCard = el("div", { className: "card" },
-    el("h3", { textContent: "Budget check" }),
-    el("table", {},
-      Object.entries(r.lines).map(([k, v]) => el("tr", {}, el("td", { textContent: k }), el("td", { className: "num", textContent: rs(v) }))),
-      el("tr", { className: "total" }, el("td", { textContent: "Total" }), el("td", { className: "num", textContent: rs(r.total_inr) })),
-      el("tr", {}, el("td", { textContent: `Your budget (${r.budget.toLocaleString("en-IN")} ${r.currency})` }),
-         el("td", { className: "num", textContent: r.budget_inr ? rs(r.budget_inr) : "n/a" }))),
-    el("div", { className: "meter", role: "img", ariaLabel: `${Math.round(pct)}% of budget` },
-      el("span", { className: r.within_budget === false ? "over" : "", style: `width:${pct}%` })),
-    r.action ? el("p", { className: "note", textContent: r.action }) : null,
-    r.round ? el("p", { className: "note", textContent: `Budget Agent sent the Stay Agent back ${r.round} time(s) to find a cheaper hotel.` }) : null,
-    r.notes.map((n) => el("p", { className: "note", textContent: n })));
-
-  // Weather
-  const w = info.weather;
-  const weatherCard = el("div", { className: "card" },
-    el("h3", { textContent: "Weather" }),
-    w.available
-      ? [el("p", { className: "hint", textContent: w.basis }),
-         el("div", { className: "weather" }, w.days.map((d) => el("div", { className: "wday" },
-           el("span", { textContent: d.date.slice(5) }), el("b", { textContent: `${Math.round(d.max_c)}° / ${Math.round(d.min_c)}°` }),
-           el("span", { textContent: `${d.rain_mm ?? 0} mm rain` })))),
-         source(w)]
-      : el("p", { className: "note", textContent: w.error || "Weather unavailable" }));
-
-  // Flights and hotels
-  const f = s.flights, h = s.hotels;
-  const flightCard = el("div", { className: "card" },
-    el("h3", { textContent: "Flights (round trip)" }),
-    el("table", {}, el("tr", {}, el("th", { textContent: "Airline" }), el("th", { textContent: "Stops" }), el("th", { className: "num", textContent: "Per person" })),
-      f.options.map((o) => el("tr", { className: f.selected && o.airline === f.selected.airline && o.price_per_person === f.selected.price_per_person ? "selected" : "" },
-        el("td", { textContent: o.airline }), el("td", { textContent: o.stops ?? "-" }), el("td", { className: "num", textContent: rs(o.price_per_person) })))),
-    el("p", {}, el("a", { href: f.link, target: "_blank", rel: "noopener", textContent: "Check and book on Google Flights ↗" })),
-    f.error ? el("p", { className: "note", textContent: f.error }) : null, source(f));
-
-  const hotelCard = el("div", { className: "card" },
-    el("h3", { textContent: "Stay" }),
-    el("table", {}, el("tr", {}, el("th", { textContent: "Hotel" }), el("th", { textContent: "Rating" }), el("th", { className: "num", textContent: "Per night" })),
-      h.options.map((o) => el("tr", { className: h.selected && o.name === h.selected.name ? "selected" : "" },
-        el("td", {}, el("a", { href: o.link, target: "_blank", rel: "noopener", textContent: o.name })),
-        el("td", { textContent: o.rating ?? "-" }), el("td", { className: "num", textContent: rs(o.price_per_night) })))),
-    h.error ? el("p", { className: "note", textContent: h.error }) : null, source(h));
-
-  // Itinerary
-  const days = el("div", { className: "days" }, s.itinerary.days.map((d) => el("article", { className: "day" },
-    el("h4", {}, `Day ${d.day}: ${d.title} `, el("small", { textContent: d.date })),
-    el("dl", {}, ["morning", "afternoon", "evening"].flatMap((p) => [el("dt", { textContent: p[0].toUpperCase() + p.slice(1) }), el("dd", { textContent: d[p] })])))));
-
-  const extras = el("div", { className: "cards" },
-    s.itinerary.tips?.length ? el("div", { className: "card" }, el("h3", { textContent: "Tips" }), el("ul", { className: "tight" }, s.itinerary.tips.map((t) => el("li", { textContent: t })))) : null,
-    el("div", { className: "card" }, el("h3", { textContent: "Travel guide notes used (RAG)" }),
-      info.guide.length
-        ? el("ul", { className: "tight" }, info.guide.map((g) => el("li", { textContent: `${g.destination} · ${g.section} (score ${g.score})` })))
-        : el("p", { className: "hint", textContent: "No local guide for this destination; the itinerary uses general knowledge." })));
-
-  $("#plan").replaceChildren(head,
-    el("div", { className: "cards" }, budgetCard, weatherCard, flightCard, hotelCard),
-    el("h3", { textContent: "Day-by-day itinerary" }), days, extras);
+      el("h1", { text: b.destination ? (b.days ? `${b.days} days in ${b.destination}` : `Trip to ${b.destination}`) : "Your trip" }),
+      el("p", { class: "facts" }, facts.map((f, i) => el("span", { class: i === 0 && p.status === "approved" ? "run-no-mark" : "", text: f })))),
+    band(p),
+    printBand(printed.get("head") !== `${b.destination}|${b.days}` && printed.set("head", `${b.destination}|${b.days}`)));
 }
 
-async function loadTrips() {
-  const trips = await fetch("/api/trips").then((r) => r.json()).catch(() => []);
-  $("#trips").replaceChildren(...(trips.length ? trips.map((t) => el("li", {}, el("button", {
-    type: "button", textContent: `${t.destination} · ${t.days} days from ${t.start_date} · ${rs(t.total_inr)}`,
-    onclick: async () => {
-      const plan = await fetch(`/api/trips/${t.id}`).then((r) => r.json());
-      renderPlan({ ...plan, status: "approved", trip_id: t.id });
-    } }))) : [el("li", { className: "muted", textContent: "Approved plans are saved here." })]));
+function band(p) {
+  if (p.status === "needs_info") return null;
+  const r = p.budget_report;
+  if (p.status === "approved" && p.trip_id) {
+    return el("div", { class: "band" },
+      el("div", { class: "band-text" }, el("small", { text: `${runNo(p.trip_id)} · saved to your runs` }), el("b", { text: "Approved" })),
+      el("div", { class: "band-actions" },
+        el("a", { class: "btn-primary", href: `/api/trips/${p.trip_id}/pdf`, download: `tripmate-${p.trip_id}.pdf` }, icon("i-download"), "PDF"),
+        el("a", { class: "btn-quiet", href: `/api/trips/${p.trip_id}/ics`, download: `tripmate-${p.trip_id}.ics` }, icon("i-calendar"), "Calendar")));
+  }
+  if (p.status === "awaiting_approval" && r && !busy) {
+    const verdict = r.within_budget === true ? "Within budget" : r.within_budget === false ? `Over by ${rs(r.total_inr - r.budget_inr)}` : "Budget not checked";
+    return el("div", { class: `band${r.within_budget === false ? " over" : ""}` },
+      el("div", { class: "band-text" }, el("small", { text: r.budget_inr ? `Total ${rs(r.total_inr)} of your ${rs(r.budget_inr)}` : `Total ${rs(r.total_inr)}` }), el("b", { text: verdict })),
+      el("div", { class: "band-actions" },
+        el("button", { class: "btn-quiet", type: "button", onclick: askChange }, icon("i-edit"), "Change"),
+        el("button", { class: "btn-primary", type: "button", "data-approve": true, onclick: approve }, icon("i-check"), "Approve & save")));
+  }
+  if (busy) {
+    return el("div", { class: "band" },
+      el("div", { class: "band-text" }, el("small", { text: "Usually 10–30 seconds" }), el("b", { text: "Planning your trip" })));
+  }
+  return null;
 }
 
-async function loadHealth() {
+function askChange() {
+  selectTab("chat");
+  const input = $("#input");
+  input.placeholder = "What should change? e.g. make it 3 days, cheaper hotel, add a beach day";
+  input.focus();
+  input.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function approve() {
+  if (busy || !threadId) return;
+  addUser("Approve this plan");
+  stream("/api/approve", { thread_id: threadId });
+}
+
+function briefChecklist(b) {
+  const rows = [
+    ["From", b.origin], ["To", b.destination], ["Starts", b.start_date && fmtDay(b.start_date)], ["Days", b.days],
+    ["Travellers", b.travellers], ["Budget", b.budget && `${Number(b.budget).toLocaleString("en-IN")} ${b.currency}`],
+  ];
+  return el("section", {}, title("What the Supervisor has so far", "Reply in the chat to fill the gaps"),
+    el("ul", { class: "brief-list" }, rows.map(([k, v]) =>
+      el("li", { class: v ? "" : "missing" }, el("small", { text: k }), el("b", { text: v ? String(v) : "Missing" })))));
+}
+
+function budgetSection(r) {
+  const entries = Object.entries(r.lines);
+  const scale = Math.max(r.total_inr, r.budget_inr || 0) || 1;
+  const pct = (v) => `${(v / scale) * 100}%`;
+  const bar = el("div", { class: "budget-bar", role: "img",
+    "aria-label": `Total ${rs(r.total_inr)}${r.budget_inr ? ` against a budget of ${rs(r.budget_inr)}` : ""}` },
+    entries.map(([, v], i) => el("span", { class: `seg seg-${i}`, style: `width:${pct(v)}` })));
+  if (r.budget_inr) {
+    if (r.total_inr > r.budget_inr) bar.append(el("span", { class: "seg-over", style: `position:absolute;top:0;bottom:0;left:${pct(r.budget_inr)};width:${pct(r.total_inr - r.budget_inr)};opacity:.9` }));
+    bar.append(el("span", { class: "limit", style: `left:calc(${pct(r.budget_inr)} - 1px)`, title: `Budget ${rs(r.budget_inr)}` }));
+  }
+  const legend = el("ul", { class: "legend" },
+    entries.map(([k, v], i) => el("li", {}, el("i", { class: `seg-${i}` }), el("b", { text: rs(v) }), k.replace(/\s*\(.*\)/, "").toLowerCase())),
+    r.budget_inr && r.total_inr <= r.budget_inr ? el("li", {}, el("i", { style: "background:var(--wash-300)" }), el("b", { text: rs(r.budget_inr - r.total_inr) }), "left over") : null);
+  const notes = el("div", { class: "notes" },
+    r.round > 0 && !r.retry ? el("p", { class: "note retry" }, icon("b-stay"), `The Budget Agent sent the Stay Agent back ${r.round} time${r.round > 1 ? "s" : ""} for a cheaper hotel.`) : null,
+    r.action ? el("p", { class: `note ${r.retry ? "retry" : "bad"}` }, icon(r.retry ? "b-stay" : "i-alert"), r.action) : null,
+    r.notes.map((n) => el("p", { class: "note" }, icon("i-alert"), n)));
+  return el("section", {}, title("Budget check", r.budget_inr ? `Total ${rs(r.total_inr)} of ${rs(r.budget_inr)} budget` : `Total ${rs(r.total_inr)}`), bar, legend, notes);
+}
+
+function source(d) { return el("p", { class: "source", text: d.source || "" }); }
+
+function weatherCol(w) {
+  if (!w.available) return el("section", { class: "col" }, title("Weather"), el("p", { class: "err", text: w.error || "Weather is unavailable right now." }));
+  return el("section", { class: "col" }, title("Weather", w.basis.startsWith("Live") ? "Live forecast" : "Same dates last year"),
+    el("ul", { class: "wx" }, w.days.map((d) => el("li", {},
+      el("span", { text: fmtShort(d.date) }),
+      el("b", { text: `${Math.round(d.max_c)}° / ${Math.round(d.min_c)}°` }),
+      el("span", { text: `${d.rain_mm ?? 0} mm rain` }),
+      el("span", { class: "rain", "aria-hidden": "true" }, el("span", { style: `width:${Math.min(100, ((d.rain_mm || 0) / 20) * 100)}%` }))))),
+    source(w));
+}
+
+function priceTag(d) { return el("span", { class: `tag${d.estimate ? "" : " live"}`, text: d.estimate ? "Estimate" : "Live" }); }
+
+function flightsCol(f) {
+  const s = f.selected;
+  return el("section", { class: "col" }, title("Flights", el("span", {}, "Round trip", priceTag(f))),
+    el("table", { class: "table" },
+      el("thead", {}, el("tr", {}, el("th", { text: "Airline" }), el("th", { text: "Stops" }), el("th", { class: "num", text: "Per person" }))),
+      el("tbody", {}, f.options.map((o) => {
+        const chosen = s && o.airline === s.airline && o.price_per_person === s.price_per_person;
+        return el("tr", { class: chosen ? "chosen" : "" },
+          el("td", {}, chosen ? el("span", { class: "chosen-mark", title: "Chosen" }) : null, o.airline),
+          el("td", { text: o.stops == null ? "–" : o.stops === 0 ? "Direct" : String(o.stops) }),
+          el("td", { class: "num", text: rs(o.price_per_person) }));
+      }))),
+    el("a", { class: "out", href: f.link, target: "_blank", rel: "noopener" }, "Check fares on Google Flights", icon("i-out")),
+    f.error ? el("p", { class: "err", text: f.error }) : null, source(f));
+}
+
+function stayCol(h) {
+  const s = h.selected;
+  return el("section", { class: "col" }, title("Stay", el("span", {}, "Per night", priceTag(h))),
+    el("table", { class: "table" },
+      el("thead", {}, el("tr", {}, el("th", { text: "Hotel" }), el("th", { text: "Rating" }), el("th", { class: "num", text: "Night" }))),
+      el("tbody", {}, h.options.map((o) => {
+        const chosen = s && o.name === s.name;
+        return el("tr", { class: chosen ? "chosen" : "" },
+          el("td", {}, chosen ? el("span", { class: "chosen-mark", title: "Chosen" }) : null, el("a", { href: o.link, target: "_blank", rel: "noopener", text: o.name.replace(" (estimate)", "") })),
+          el("td", { text: o.rating ? `${o.rating}` : "–" }),
+          el("td", { class: "num", text: rs(o.price_per_night) }));
+      }))),
+    h.error ? el("p", { class: "err", text: h.error }) : null, source(h));
+}
+
+function daysSection(it, b) {
+  return el("section", {}, title("Day by day", `${it.days.length} days from ${fmtDay(b.start_date)}`),
+    el("div", { class: "days", style: `--n:${Math.min(it.days.length, 5)}` }, it.days.map((d) => el("article", { class: "day" },
+      el("p", { class: "day-date", text: `Day ${d.day} · ${fmtDay(d.date)}` }),
+      el("h3", { text: d.title }),
+      el("dl", {}, ["morning", "afternoon", "evening"].flatMap((part) =>
+        [el("dt", { text: part[0].toUpperCase() + part.slice(1) }), el("dd", { text: d[part] })]))))));
+}
+
+function lowerSection(p) {
+  const tips = p.itinerary?.tips || [];
+  const guide = p.destination_info?.guide || [];
+  const places = p.destination_info?.places?.places || [];
+  return el("div", { class: "lower" },
+    el("section", {}, title("Tips"), tips.length ? el("ul", { class: "bullets" }, tips.map((t) => el("li", { text: t })))
+                                                : el("p", { class: "waiting", text: "Tips arrive with the itinerary." })),
+    el("section", {}, title("Sources"),
+      el("ul", { class: "bullets" },
+        guide.length ? el("li", { text: `TripMate's ${guide[0].destination} guide: ${[...new Set(guide.map((g) => g.section.toLowerCase()))].join(", ")}` }) : null,
+        places.length ? el("li", { text: `Nearby: ${places.slice(0, 6).map((x) => x.name).join(", ")} (Geoapify)` }) : null,
+        !guide.length ? el("li", { text: "No local guide for this destination yet; the itinerary uses the model's general knowledge." }) : null)));
+}
+
+// ---------- saved runs, status, tabs ----------
+async function loadRuns() {
+  const runs = await fetch("/api/trips").then((r) => r.json()).catch(() => []);
+  $("#run-count").textContent = runs.length || "";
+  $("#runs").replaceChildren(...(runs.length ? runs.map((t) => el("li", {},
+    el("button", { class: "run-btn", type: "button", onclick: () => openRun(t.id) },
+      el("span", { class: "run-no", text: runNo(t.id) }), el("span", { class: "run-dest", text: t.destination }),
+      el("span", { class: "run-total", text: rs(t.total_inr) }),
+      el("span", { class: "run-meta", text: `${t.days} days from ${fmtShort(t.start_date)}` })))) :
+    [el("li", { class: "runs-empty", text: "Trips you approve are saved here. Open one any time to download its PDF or add it to your calendar." })]));
+}
+
+async function openRun(id) {
+  const saved = await fetch(`/api/trips/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!saved) return;
+  plan = { ...saved, status: "approved", trip_id: id };
+  printed.clear();
+  passesFromPlan(plan);
+  renderPlan();
+  selectTab("chat");
+  $("#sheet").focus();
+}
+
+async function loadStatus() {
   const h = await fetch("/api/health").then((r) => r.json()).catch(() => null);
-  if (!h) return;
-  const chip = (on, yes, no) => el("span", { className: `chip ${on ? "" : "off"}`, textContent: on ? yes : no });
-  $("#health").replaceChildren(chip(h.llm, `Model: ${h.model}`, "No LLM key"), chip(h.live_prices, "Live prices", "Estimated prices"),
-    chip(h.places, "Places API", "Guide places"), chip(h.tracing, "LangSmith tracing", "Tracing off"));
+  if (!h) { $("#status").replaceChildren(el("span", { class: "off" }, el("i"), "Server unreachable")); return; }
+  $("#status").replaceChildren(
+    el("span", { class: h.llm ? "on" : "off", title: h.model || "" }, el("i"), h.llm ? "AI ready" : "AI key missing"),
+    el("span", { class: h.live_prices ? "on" : "est" }, el("i"), h.live_prices ? "Live prices" : "Prices are estimates"),
+    ...(h.tracing ? [el("span", { class: "on" }, el("i"), "LangSmith tracing")] : []));
 }
 
+function selectTab(name) {
+  for (const t of ["chat", "runs"]) {
+    const on = t === name;
+    $(`#tab-${t}`).setAttribute("aria-selected", on);
+    $(`#tab-${t}`).tabIndex = on ? 0 : -1;
+    $(`#panel-${t}`).hidden = !on;
+  }
+}
+$("#tab-chat").addEventListener("click", () => selectTab("chat"));
+$("#tab-runs").addEventListener("click", () => { selectTab("runs"); loadRuns(); });
+$(".tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const next = $("#tab-chat").getAttribute("aria-selected") === "true" ? "runs" : "chat";
+  selectTab(next);
+  $(`#tab-${next}`).focus();
+});
+
+// ---------- composer ----------
+$("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
+$("#input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); }
+});
+$("#new-run").addEventListener("click", () => {
+  if (busy) return;
+  threadId = null;
+  localStorage.removeItem("tripmate-thread");
+  plan = null;
+  printed.clear();
+  $("#messages").replaceChildren();
+  resetPasses();
+  greet();
+  renderPlan();
+  selectTab("chat");
+  $("#input").focus();
+});
+
+// ---------- start ----------
 async function restore() {
   if (!threadId) return;
   const s = await fetch(`/api/state/${threadId}`).then((r) => r.json()).catch(() => null);
-  if (!s || !s.status) return;
-  if (s.reply) addMessage("bot", s.reply);
-  if (s.itinerary && s.budget_report && s.status !== "needs_info") renderPlan(s);
+  if (!s?.status) return;
+  plan = pick(s);
+  document.querySelectorAll(".examples").forEach((x) => x.remove());
+  if (s.reply) addBot(s.reply);
+  passesFromPlan(plan);
+  renderPlan();
 }
 
-$("#chat-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const text = $("#input").value.trim();
-  if (!text || busy) return;
-  addMessage("user", text);
-  $("#input").value = "";
-  $("#examples").hidden = true;
-  streamPost("/api/chat", { message: text, thread_id: threadId });
-});
-$("#input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chat-form").requestSubmit(); }
-});
-$("#examples").addEventListener("click", (e) => {
-  if (e.target.tagName === "BUTTON") { $("#input").value = e.target.textContent; $("#input").focus(); }
-});
-$("#new-chat").addEventListener("click", () => {
-  threadId = null;
-  localStorage.removeItem("tripmate-thread");
-  location.reload();
-});
-
-addMessage("bot", "Hi! Tell me where you want to go, from where, when, for how many days and people, and your total budget.");
-loadHealth();
-loadTrips();
+greet();
+renderPlan();
+loadStatus();
+loadRuns();
 restore();

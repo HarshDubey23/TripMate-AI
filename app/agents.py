@@ -46,10 +46,11 @@ Rules:
 - currency: ISO code of the budget (Rs or rupees -> INR, $ -> USD). Default INR.
 - interests: short keywords such as "beaches", "local food".
 - hotel_max_per_night: a number only if the user gave a hotel price limit.
+- hotel_style: "budget" if they want a cheap/sasta stay or a hostel, "luxury" for premium/5-star, "mid" if asked for mid-range, else null.
 - notes: other wishes or requested changes, in a few words.
 
 Return JSON with exactly these keys: origin, origin_iata, destination, destination_country, destination_iata,
-start_date, days, travellers, budget, currency, interests, hotel_max_per_night, notes"""
+start_date, days, travellers, budget, currency, interests, hotel_max_per_night, hotel_style, notes"""
 
 
 def supervisor(state: TripState) -> dict:
@@ -102,13 +103,18 @@ def transport(state: TripState) -> dict:
 
 # ---------------------------------------------------------------- 4. Stay Agent
 
-def pick_hotel(options: list[dict], cap: float | None) -> dict | None:
-    """Best-rated hotel within the nightly cap; the cheapest one if none fits."""
+def pick_hotel(options: list[dict], cap: float | None, style: str | None = None) -> dict | None:
+    """Best-rated hotel within the nightly cap; the cheapest one if none fits.
+    A stated style wins: "budget" takes the cheapest that fits, "luxury" the dearest."""
     if not options:
         return None
     fits = [o for o in options if cap is None or o["price_per_night"] <= cap]
     if not fits:
         return min(options, key=lambda o: o["price_per_night"])
+    if style == "budget":
+        return min(fits, key=lambda o: o["price_per_night"])
+    if style == "luxury":
+        return max(fits, key=lambda o: o["price_per_night"])
     rated = [o for o in fits if o.get("rating")]
     if rated:
         return max(rated, key=lambda o: (o["rating"], -o["price_per_night"]))
@@ -120,7 +126,7 @@ def stay(state: TripState) -> dict:
     b = _brief(state)
     retry = state.get("budget_round", 0) > 0 and state.get("hotels")
     result = state["hotels"] if retry else tools.search_hotels(b.destination, b.start_date, _end_date(b))
-    return {"hotels": {**result, "selected": pick_hotel(result["options"], state.get("hotel_cap"))}}
+    return {"hotels": {**result, "selected": pick_hotel(result["options"], state.get("hotel_cap"), b.hotel_style)}}
 
 
 def route_after_stay(state: TripState):
@@ -206,7 +212,8 @@ def budget(state: TripState) -> dict:
         cap = max((budget_inr - (cost["total"] - hotel["price_per_night"] * unit)) / unit, 0)
         if any(o["price_per_night"] < hotel["price_per_night"] for o in state["hotels"]["options"]):
             report.update(retry=True, action=f"Over budget by Rs {cost['total'] - budget_inr:,.0f}: Stay Agent, find a hotel "
-                                              f"under Rs {cap:,.0f}/night (round {rnd + 1} of {MAX_BUDGET_ROUNDS}).")
+                                              + (f"under Rs {cap:,.0f}/night" if cap > 0 else "as cheap as possible")
+                                              + f" (round {rnd + 1} of {MAX_BUDGET_ROUNDS}).")
             return {"budget_report": report, "budget_round": rnd + 1, "hotel_cap": cap}
 
     if within is False:

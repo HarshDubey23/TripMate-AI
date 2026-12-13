@@ -97,7 +97,10 @@ def _stream(graph_input, thread_id: str):
         for chunk in graph.stream(graph_input, _config(thread_id), stream_mode="updates"):
             for node, update in chunk.items():
                 if node != "__interrupt__":
-                    yield event({"type": "step", "node": node, "text": describe(node, update or {})})
+                    update = update or {}
+                    # The plan keys this agent produced, so the page can fill its section live.
+                    data = {k: update[k] for k in (*PLAN_KEYS, "status") if k in update}
+                    yield event({"type": "step", "node": node, "text": describe(node, update), "data": data})
         yield event({"type": "result", **public_state(thread_id)})
     except Exception as e:
         log.exception("Planning failed")
