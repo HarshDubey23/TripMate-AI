@@ -1,21 +1,21 @@
 ---
 name: TripMate AI
-description: One request, six agents, one checked plan; a Dabu indigo block-print planner.
+description: One request, six agents, one checked plan; an Indian travel-poster planner on warm paper.
 colors:
-  indigo-900: "#141f42"
-  indigo-800: "#1d2b57"
-  indigo-700: "#26376c"
-  indigo-600: "#364a86"
-  indigo-400: "#6f80b5"
-  indigo-300: "#9aa8cf"
-  wash-200: "#e7ebf3"
-  wash-300: "#d9dfec"
-  rule: "#b9c2da"
-  ink: "#16151a"
-  ink-2: "#333a55"
-  ink-3: "#4b5476"
-  on-indigo: "#eef1f8"
-  on-indigo-2: "#b4bedc"
+  indigo-900: "#062f31"
+  indigo-800: "#083f40"
+  indigo-700: "#155456"
+  indigo-600: "#247270"
+  indigo-400: "#528980"
+  indigo-300: "#a8c4bc"
+  wash-200: "#fbfaf5"
+  wash-300: "#e4efeb"
+  rule: "#ceddd6"
+  ink: "#102e2d"
+  ink-2: "#354b47"
+  ink-3: "#52635f"
+  on-indigo: "#f5faf8"
+  on-indigo-2: "#c5dbd5"
   madder: "#b23a2b"
   madder-on-indigo: "#ffb4a6"
   haldi: "#e0a422"
@@ -23,42 +23,44 @@ colors:
   haldi-deep: "#7a5200"
   haldi-wash: "#f7ecd0"
   leaf: "#2f6b4f"
+  teal: "#006e64"
+  paper: "#fffbf2"
 typography:
   display:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
-    fontSize: "clamp(2.6rem, 5vw, 4.75rem)"
-    fontWeight: 700
-    lineHeight: 1
-    letterSpacing: "-0.035em"
+    fontFamily: "Poster, Georgia, serif"
+    fontSize: "min(6.45vw, 122px)"
+    fontWeight: 400
+    lineHeight: 1.08
+    letterSpacing: "-0.045em"
     fontFeature: "tnum"
   headline:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
+    fontFamily: "Poster, Georgia, serif"
     fontSize: "clamp(2.2rem, 3.6vw, 3.5rem)"
-    fontWeight: 700
+    fontWeight: 400
     lineHeight: 1.04
     letterSpacing: "-0.025em"
     fontFeature: "tnum"
   title:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
+    fontFamily: "DM, Segoe UI, system-ui, sans-serif"
     fontSize: "1.15rem"
     fontWeight: 700
     lineHeight: 1.3
     letterSpacing: "-0.01em"
     fontFeature: "tnum"
   body:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
+    fontFamily: "DM, Segoe UI, system-ui, sans-serif"
     fontSize: "1rem"
     fontWeight: 400
     lineHeight: 1.5
     fontFeature: "tnum"
   lead:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
+    fontFamily: "DM, Segoe UI, system-ui, sans-serif"
     fontSize: "1.15rem"
     fontWeight: 400
     lineHeight: 1.6
     fontFeature: "tnum"
   label:
-    fontFamily: "Hind, Segoe UI, system-ui, sans-serif"
+    fontFamily: "DM, Segoe UI, system-ui, sans-serif"
     fontSize: "1.15rem"
     fontWeight: 700
     lineHeight: 1.25
@@ -134,7 +136,7 @@ components:
 
 ## Overview
 
-**Creative North Star: "The Dabu Print Table"**
+**Creative North Star: "The Travel Poster Desk"** (redesign of Dec 2026; earlier Dabu-indigo notes below still describe the agent blocks and band)
 
 The plan is printed, not conjured. An indigo-dyed shell holds the conversation and the one pending decision; a pale indigo-wash sheet is the cloth, and each of six agents is a carved block that leaves its impression on the sheet when it finishes. Mud-resist dabu printing supplies every material: indigo dye, a washed ground, madder red, haldi yellow, and a border repeated from the same blocks.
 
@@ -145,11 +147,12 @@ Density is a working document's, not a brochure's. Sections divide by indigo rul
 - Rules and type weight structure the sheet; one filled block (the decision band) per screen.
 - Six authored SVG block motifs, one per agent, reused as the progress strip, the wordmark and the printed border.
 - Motion is printing: stamp, impression, border reveal. Nothing floats or bounces.
-- Hind throughout, tabular numerals everywhere.
+- DM Serif Display ("Poster") for big titles, DM Sans ("DM") for everything else; both self-hosted in `static/`, tabular numerals everywhere.
+- The page ground is warm paper (`wash-200` #fbfaf5, `paper` #fffbf2 on the home page). This cream is chosen on purpose: it is the paper of the illustrated Indian travel posters the home page is built around, not a default off-white.
 
 ## Colors
 
-A single indigo dye in six depths on a washed ground, with two mordant accents that each mean one thing.
+A single deep teal (still named `indigo-*` in the CSS) in six depths on warm poster paper, with two mordant accents that each mean one thing.
 
 ### Primary
 - **Dabu Indigo** (indigo-800): the rail, the decision band, finished agent blocks, the 2px rule over the itinerary, display headings, links, the printed border. Deeper `indigo-900` is the composer well; `indigo-700` / `indigo-600` are hover fills, inner rail rules and input strokes; `indigo-400` / `indigo-300` are budget segment three, legend separators and unprinted (dashed) blocks.
@@ -175,11 +178,11 @@ A single indigo dye in six depths on a washed ground, with two mordant accents t
 
 ## Typography
 
-**Display Font:** Hind (with Segoe UI, system-ui)
-**Body Font:** Hind
-**Label/Mono Font:** Hind (no mono; numerals are tabular via `font-variant-numeric: tabular-nums` on `:root`)
+**Display Font:** Poster = DM Serif Display 400 / italic (with Georgia, serif): the home hero, gallery titles, postcards, trip title and intro title.
+**Body Font:** DM = DM Sans variable 100-900 (with Segoe UI, system-ui).
+**Label/Mono Font:** DM Sans (no mono; numerals are tabular via `font-variant-numeric: tabular-nums` on `:root`)
 
-**Character:** One Devanagari-native grotesque at four weights (400-700) carries everything, so rupee figures and Indian place names set in the same voice.
+**Character:** a poster serif for the place names a traveller dreams about, and a plain geometric sans for every number and instruction. Both files and their licences live in `static/`.
 
 ### Hierarchy
 - **Display** (700, clamp(2.6rem, 5vw, 4.75rem), 1): the empty-state promise only; indigo with an ink second line; `text-wrap: balance`.
@@ -193,9 +196,9 @@ A single indigo dye in six depths on a washed ground, with two mordant accents t
 
 ## Layout
 
-A two-column app shell: a fixed indigo rail (380px, 340px at 1180px and below) and a scrolling sheet whose side padding is clamp(1.25rem, 3vw, 3rem). The sheet stacks, under the six-block progress strip: trip head (title and facts left, decision band right, printed border beneath), budget, three ruled columns (weather, flights, stay), the day-by-day grid, then two ruled lower columns. Sections are 2.25rem apart.
+A two-column app shell: a fixed indigo rail (380px, 340px at 1180px and below) and a scrolling sheet whose side padding is clamp(1.25rem, 3vw, 3rem). The sheet stacks, under the six-block progress strip: trip head (title and facts left, decision band right, printed border beneath), budget, a full-width weather row (one column per day), two ruled columns (**Getting there**: flight, train and bus with the chosen one marked; **Stay**), the day-by-day list (one row per day: date and title on the left, morning / afternoon / evening side by side), then two ruled lower columns. Below 860px every row stacks. Sections are 2.25rem apart.
 
-Spacing is rem-based on a loose step (.35, .5, .75, 1, 1.5, 2.25rem). Button and input padding is deliberately bottom-light (e.g. .7rem top, .6rem bottom) to optically centre Hind.
+Spacing is rem-based on a loose step (.35, .5, .75, 1, 1.5, 2.25rem). Button and input padding is deliberately bottom-light (e.g. .7rem top, .6rem bottom) to optically centre the text.
 
 Responsive:
 - **1180px and below:** progress strip wraps to 3x2; trip head stacks; weather spans full width above flights and stay.
@@ -281,4 +284,4 @@ Below 860px the rail splits (`display: contents`): brand bar, then the sheet (fo
 - **Don't** put bordered or filled cards on the sheet; the decision band is the only filled block there.
 - **Don't** add a second decision band or a second primary button per decision.
 - **Don't** add shadows beyond the band lift and the retry ring.
-- **Don't** set text in another face or use proportional numerals.
+- **Don't** set text in a face other than DM Sans and DM Serif Display, or use proportional numerals.

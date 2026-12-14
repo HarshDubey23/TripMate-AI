@@ -46,7 +46,7 @@ async def browser_session(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
-    if raw != owner and request.url.path in ("/", "/index.html", "/api/chat"):
+    if raw != owner and request.url.path in ("/", "/index.html", "/api/chat", "/api/travel"):
         response.set_cookie(
             "tripmate_session",
             owner,
@@ -89,6 +89,8 @@ def describe(node: str, update: dict) -> str:
             f"Supervisor: brief ready - {b['days']} days in {b['destination']} from {b['origin']}, "
             f"{b['travellers']} traveller(s), budget {b['budget']:,.0f} {b['currency']}"
         )
+    if node in ("destination", "transport", "stay") and update.get("research_errors"):
+        return f"{node.title()} Agent failed: {update['research_errors'][0]['message']}"
     if node == "destination":
         info = update["destination_info"]
         w = info["weather"]
@@ -99,9 +101,12 @@ def describe(node: str, update: dict) -> str:
     if node == "transport":
         f = update["flights"]
         sel = f["selected"]
+        modes = ", ".join(sorted({o.get("mode", "flight") for o in f["options"]})) or "none"
+        if not sel:
+            return f"Transport Agent: no fares found ({modes})"
         return (
-            f"Transport Agent: {len(f['options'])} option(s), cheapest {_rs(sel['price_per_person']) if sel else 'n/a'}/person"
-            + (" (estimate)" if f.get("estimate") else "")
+            f"Transport Agent: compared {modes}; chose {sel.get('mode', 'flight')} at "
+            f"{_rs(sel['price_per_person'])}/person" + (" (estimate)" if sel.get("estimate", f.get("estimate")) else "")
         )
     if node == "stay":
         if update["hotels"].get("day_trip"):
@@ -112,6 +117,10 @@ def describe(node: str, update: dict) -> str:
             if h
             else "Stay Agent: no hotel found"
         )
+    if node == "research":
+        errors = update.get("research_errors") or []
+        failed = ", ".join(e["agent"] for e in errors)
+        return f"Research subgraph: {3 - len(errors)} of 3 sections ready" + (f" ({failed} failed)" if failed else "")
     if node == "itinerary":
         return f"Itinerary Agent: {len(update['itinerary']['days'])}-day plan written"
     if node == "budget":
@@ -137,6 +146,8 @@ def public_state(thread_id: str) -> dict:
         "status": values.get("status"),
         "reply": reply,
         "trip_id": values.get("trip_id"),
+        "research_errors": values.get("research_errors", []),
+        "llm_calls": values.get("llm_calls", 0),
         **{k: values.get(k) for k in PLAN_KEYS},
     }
 
@@ -146,12 +157,15 @@ def _stream(graph_input, thread_id: str):
         return f"data: {json.dumps(data)}\n\n"
 
     try:
-        for chunk in graph.stream(graph_input, _config(thread_id), stream_mode="updates"):
+        # subgraphs=True also streams the agents inside the research subgraph as each one finishes.
+        for _namespace, chunk in graph.stream(
+            graph_input, _config(thread_id), stream_mode="updates", subgraphs=True
+        ):
             for node, update in chunk.items():
                 if node != "__interrupt__":
                     update = update or {}
                     # The plan keys this agent produced, so the page can fill its section live.
-                    data = {k: update[k] for k in (*PLAN_KEYS, "status") if k in update}
+                    data = {k: update[k] for k in (*PLAN_KEYS, "status", "research_errors") if k in update}
                     yield event({"type": "step", "node": node, "text": describe(node, update), "data": data})
         yield event({"type": "result", **public_state(thread_id)})
     except Exception as exc:
@@ -166,14 +180,39 @@ def _waiting_for_approval(thread_id: str) -> bool:
     return bool(graph.get_state(_config(thread_id)).interrupts)
 
 
+def _chat_input(body: ChatIn, thread_id: str):
+    if _waiting_for_approval(thread_id):  # a message while a plan waits = "changes requested"
+        return Command(resume={"approved": False, "feedback": body.message})
+    return {"messages": [HumanMessage(content=body.message)]}
+
+
 @app.post("/api/chat")
 def chat(body: ChatIn, request: Request):
     thread_id = thread_key(request, body.thread_id or uuid.uuid4().hex)
-    if _waiting_for_approval(thread_id):  # a message while a plan waits = "changes requested"
-        graph_input = Command(resume={"approved": False, "feedback": body.message})
-    else:
-        graph_input = {"messages": [HumanMessage(content=body.message)]}
-    return StreamingResponse(_stream(graph_input, thread_id), media_type="text/event-stream")
+    return StreamingResponse(_stream(_chat_input(body, thread_id), thread_id), media_type="text/event-stream")
+
+
+@app.post("/api/travel")
+def travel(body: ChatIn, request: Request):
+    """The same planner as /api/chat as one JSON reply, with the field names JSON clients use."""
+    thread_id = thread_key(request, body.thread_id or uuid.uuid4().hex)
+    try:
+        graph.invoke(_chat_input(body, thread_id), _config(thread_id))  # runs until approval or a question
+    except Exception as exc:
+        log.error("Planning failed (%s)", type(exc).__name__)
+        raise HTTPException(502, "The planner could not finish. Please retry or simplify your request.")
+    s = public_state(thread_id)
+    return {
+        "thread_id": s["thread_id"],
+        "status": s["status"],
+        "answer": s["reply"],
+        "flight_results": s["flights"],
+        "hotel_results": s["hotels"],
+        "itinerary": s["itinerary"],
+        "budget_report": s["budget_report"],
+        "research_errors": s["research_errors"],
+        "llm_calls": s["llm_calls"],
+    }
 
 
 @app.post("/api/approve")

@@ -1,5 +1,8 @@
 {
   "_note": "Rough INR planning estimates used only when no live price API key is configured. Not quotes.",
+  "_ground": {"_note": "One-way fare = base + distance x rate (3AC train, AC sleeper bus); round trip = 2x. Speeds are door-to-door averages.",
+              "train_base_inr": 250, "train_inr_per_km": 1.5, "bus_base_inr": 300, "bus_inr_per_km": 2.0,
+              "train_kmph": 55, "bus_kmph": 45, "bus_max_km": 1000},
   "default": {"flight_per_person": 9000, "daily_spend_per_person": 2000,
               "hotels": {"Budget stay": 1800, "Mid-range hotel": 4500, "Premium hotel": 9500}},
   "goa":      {"flight_per_person": 9500, "daily_spend_per_person": 2200,

@@ -222,3 +222,69 @@ def test_provider_details_are_not_streamed(monkeypatch):
     event = _events(TestClient(main.app).post("/api/chat", json={"message": "Goa"}))[-1]
     assert event["type"] == "error"
     assert "private-provider-detail" not in event["message"]
+
+
+# ---------------------------------------------------------------- trains and buses
+
+PLACES = {"Delhi": (28.61, 77.21), "Jaipur": (26.91, 75.79), "Goa": (15.49, 73.83)}
+
+
+def _fake_geocode(place):
+    lat, lon = PLACES[place.split(",")[0]]
+    return {"available": True, "lat": lat, "lon": lon}
+
+
+def test_ground_options_are_distance_estimates_without_a_key(monkeypatch):
+    monkeypatch.setattr(tools, "geocode", _fake_geocode)
+    r = tools.search_ground("Delhi", "Jaipur", "2027-01-15", "IN")
+    km = tools._distance_km(_fake_geocode("Delhi"), _fake_geocode("Jaipur")) * 1.25
+    train, bus = r["options"]
+    assert (train["mode"], bus["mode"]) == ("train", "bus")
+    # One way = base + km x rate, round trip = 2x (Delhi-Jaipur 3AC is about Rs 700 one way)
+    assert train["price_per_person"] == round(2 * (250 + km * 1.5)) and bus["price_per_person"] == round(2 * (300 + km * 2.0))
+    assert 600 < train["price_per_person"] / 2 < 900
+    assert train["duration_min"] == round(km / 55 * 60) and train["timing"] == "estimate"
+    assert all(o["estimate"] for o in r["options"]) and "not a quote" in r["source"]
+
+
+def test_ground_takes_journey_times_from_google_transit(monkeypatch):
+    monkeypatch.setattr(tools, "geocode", _fake_geocode)
+    monkeypatch.setenv("SERPAPI_API_KEY", "test-key")
+    routes = {
+        "directions": [
+            {"duration": 16200, "trips": [{"travel_mode": "Walking"}, {"travel_mode": "Train", "title": "Ajmer Shatabdi"}]},
+            {"duration": 99999, "trips": [{"travel_mode": "Train", "title": "Slower train"}]},  # first route wins
+        ]
+    }
+    monkeypatch.setattr(tools, "_get", lambda url, params: routes)
+    train, bus = tools.search_ground("Delhi", "Jaipur", "2027-01-15")["options"]
+    assert (train["name"], train["duration_min"], train["timing"]) == ("Ajmer Shatabdi", 270, "Google Maps")
+    assert train["estimate"] is True  # Google gives times, never fares
+    assert bus["timing"] == "estimate"  # no bus route in the reply
+
+
+def test_no_long_bus_and_no_ground_abroad(monkeypatch):
+    monkeypatch.setattr(tools, "geocode", _fake_geocode)
+    assert [o["mode"] for o in tools.search_ground("Delhi", "Goa", "2027-01-15")["options"]] == ["train"]
+    abroad = tools.search_ground("Delhi", "Tokyo", "2027-01-15", "JP")
+    assert abroad["available"] is False and abroad["options"] == []
+
+
+def test_traveller_who_wants_the_train_gets_it_in_the_budget(fake_llm, monkeypatch):
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.graph import build_graph
+
+    monkeypatch.setattr(tools, "geocode", _fake_geocode)
+    fake_llm.brief.update(travel_mode="by train")  # the brief validator turns this into "train"
+    graph = build_graph(InMemorySaver())
+    cfg = {"configurable": {"thread_id": "rail"}}
+    graph.invoke({"messages": [HumanMessage("Goa by train")]}, cfg)
+    v = graph.get_state(cfg).values
+    assert v["brief"]["travel_mode"] == "train"
+    assert {o["mode"] for o in v["flights"]["options"]} == {"flight", "train"}
+    assert v["flights"]["selected"]["mode"] == "train"
+    lines = v["budget_report"]["lines"]
+    assert "Train (round trip)" in lines and "Flights (round trip)" not in lines
+    assert lines["Train (round trip)"] == v["flights"]["selected"]["price_per_person"] * 2  # 2 travellers

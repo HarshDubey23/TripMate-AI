@@ -55,10 +55,11 @@ Rules:
 - interests: short keywords such as "beaches", "local food".
 - hotel_max_per_night: a number only if the user gave a hotel price limit.
 - hotel_style: "budget" if they want a cheap/sasta stay or a hostel, "luxury" for premium/5-star, "mid" if asked for mid-range, else null.
+- travel_mode: "train" or "bus" if they want to go by train/rail or bus (incl. "volvo", "sleeper bus"), "flight" if they want to fly, else null.
 - notes: other wishes or requested changes, in a few words.
 
 Return JSON with exactly these keys: origin, origin_iata, destination, destination_country, destination_iata,
-start_date, days, travellers, budget, currency, interests, hotel_max_per_night, hotel_style, notes"""
+start_date, days, travellers, budget, currency, interests, hotel_max_per_night, hotel_style, travel_mode, notes"""
 
 
 def supervisor(state: TripState) -> dict:
@@ -81,6 +82,7 @@ def supervisor(state: TripState) -> dict:
         return {
             "brief": {},
             "status": "needs_info",
+            "llm_calls": 1,
             "messages": [AIMessage(content=f"Some details look invalid ({fields}). Could you restate them?")],
         }
     missing = [label for field, label in REQUIRED.items() if not getattr(brief, field)]
@@ -94,6 +96,7 @@ def supervisor(state: TripState) -> dict:
         return {
             "brief": brief.model_dump(),
             "status": "needs_info",
+            "llm_calls": 1,
             "messages": [AIMessage(content="To plan this trip I still need " + ", ".join(missing) + ".")],
         }
     return {
@@ -102,11 +105,13 @@ def supervisor(state: TripState) -> dict:
         "budget_round": 0,
         "hotel_cap": brief.hotel_max_per_night,
         "trip_id": None,
+        "research_errors": [],
+        "llm_calls": 1,
     }
 
 
 def route_after_supervisor(state: TripState):
-    return "end" if state["status"] == "needs_info" else ["destination", "transport", "stay"]
+    return "end" if state["status"] == "needs_info" else "research"
 
 
 # ---------------------------------------------------------------- 2. Destination Agent
@@ -133,13 +138,18 @@ def destination(state: TripState) -> dict:
 
 
 def transport(state: TripState) -> dict:
-    """Round-trip flight options; the cheapest one is selected."""
+    """Round-trip flight, train and bus options. The cheapest one in the traveller's chosen mode is selected
+    (flights when they did not choose). The state key stays "flights" so older clients keep working."""
     b = _brief(state)
-    result = tools.search_flights(
-        b.origin_iata, b.destination_iata, b.start_date, _end_date(b), b.destination
-    )
-    selected = min(result["options"], key=lambda o: o["price_per_person"]) if result["options"] else None
-    return {"flights": {**result, "selected": selected}}
+    air = tools.search_flights(b.origin_iata, b.destination_iata, b.start_date, _end_date(b), b.destination)
+    ground = tools.search_ground(b.origin, b.destination, b.start_date, b.destination_country)
+    options = [{"mode": "flight", "estimate": air.get("estimate", False), **o} for o in air["options"]]
+    options += ground["options"]
+    wanted = b.travel_mode or "flight"
+    pool = [o for o in options if o["mode"] == wanted] or options
+    selected = min(pool, key=lambda o: o["price_per_person"]) if pool else None
+    ground_info = {k: ground.get(k) for k in ("available", "error", "link", "source", "distance_km")}
+    return {"flights": {**air, "options": options, "selected": selected, "ground": ground_info}}
 
 
 # ---------------------------------------------------------------- 4. Stay Agent
@@ -182,12 +192,6 @@ def stay(state: TripState) -> dict:
     }
 
 
-def route_after_stay(state: TripState):
-    # First pass: the join edge sends the three research agents to the Itinerary Agent.
-    # Budget retry: go straight back to the Budget Agent.
-    return "budget" if state.get("budget_round", 0) > 0 else "end"
-
-
 # ---------------------------------------------------------------- 5. Itinerary Agent
 
 
@@ -221,13 +225,13 @@ keep outdoor plans for dry days; do not mention prices.
 Return JSON: {{"days": [{{"day": 1, "title": "...", "morning": "...", "afternoon": "...", "evening": "..."}}], "tips": ["..."]}}"""
 
 
-def validated_itinerary(prompt: str, days: int) -> Itinerary:
-    """Retry one malformed schedule before allowing approval or calendar export."""
+def validated_itinerary(prompt: str, days: int) -> tuple[Itinerary, int]:
+    """Retry one malformed schedule before allowing approval or calendar export. Returns (plan, model calls)."""
     for attempt in range(2):
         try:
             plan = Itinerary.model_validate(llm.ask_json(ITINERARY_SYSTEM, prompt))
             if [item.day for item in plan.days] == list(range(1, days + 1)):
-                return plan
+                return plan, attempt + 1
         except ValueError:
             pass  # Bad JSON or an incomplete day. Provider errors propagate immediately.
         prompt += f"\nReturn exactly {days} complete days numbered 1 through {days} in ascending order."
@@ -251,10 +255,10 @@ def itinerary(state: TripState) -> dict:
         guide="\n".join(f"- [{g['section']}] {g['text']}" for g in info["guide"]) or "No guide available.",
         places=", ".join(p["name"] for p in info["places"].get("places", [])[:12]) or "none",
     )
-    plan = validated_itinerary(prompt, b.days)
+    plan, calls = validated_itinerary(prompt, b.days)
     for d in plan.days:  # dates are computed, not trusted from the model
         d.date = (date.fromisoformat(b.start_date) + timedelta(days=d.day - 1)).isoformat()
-    return {"itinerary": plan.model_dump()}
+    return {"itinerary": plan.model_dump(), "llm_calls": calls}
 
 
 # ---------------------------------------------------------------- 6. Budget Agent
@@ -264,23 +268,28 @@ def budget(state: TripState) -> dict:
     """Adds up the costs, compares them with the budget and sends the Stay Agent back for a cheaper hotel."""
     b = _brief(state)
     flight, hotel = state["flights"]["selected"], state["hotels"]["selected"]
+    travel = {"train": "Train", "bus": "Bus"}.get((flight or {}).get("mode"), "Flights")
     cost = tools.trip_cost(
         b.destination,
         b.days,
         b.travellers,
         flight["price_per_person"] if flight else 0,
         hotel["price_per_night"] if hotel else 0,
+        travel,
     )
     conversion = tools.convert_currency(b.budget, b.currency, "INR")
     budget_inr = conversion["amount"] if conversion["available"] else None
-    within = None if budget_inr is None else cost["total"] <= budget_inr
+    # A total without the flight or the hotel cannot honestly be called "within budget".
+    incomplete = any(e["agent"] in ("transport", "stay") for e in state.get("research_errors", []))
+    within = None if budget_inr is None or incomplete else cost["total"] <= budget_inr
     notes = []
-    if state["flights"].get("estimate") or state["hotels"].get("estimate"):
+    if (flight or {}).get("estimate", state["flights"].get("estimate")) or state["hotels"].get("estimate"):
         notes.append("Some prices are estimates because live price search is not configured or failed.")
     if not flight:
-        notes.append("No flight price found: the total excludes flights.")
+        notes.append("No travel price found: the total excludes getting there.")
     if budget_inr is None:
         notes.append("Currency conversion failed, so the budget could not be checked.")
+    notes.extend(e["message"] for e in state.get("research_errors", []))
     report = {
         "lines": cost["lines"],
         "total_inr": cost["total"],

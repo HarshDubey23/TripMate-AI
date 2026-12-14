@@ -46,7 +46,7 @@ The viva is individual. Expect questions across six areas. For each, the examine
 ### 2. Architecture and workflow
 - Draw the graph: Supervisor → (Destination, Transport, Stay in parallel) → Itinerary → Budget → (loop to Stay, max 3) → Approval → END or back to Supervisor.
 - What is `TripState`? *A TypedDict shared by all nodes; each node returns only the keys it changes; `messages` uses the `add_messages` reducer so the conversation accumulates.*
-- How does parallel execution work? *A conditional edge from the Supervisor returns a list of three nodes; LangGraph runs them in the same step. `add_edge([...], "itinerary")` is a join: the Itinerary waits for all three.*
+- How does parallel execution work? *The three research agents live in their own subgraph (`app/research.py`). START has an edge to each, so LangGraph runs them in the same step; the subgraph ends only when all three finish, so the Itinerary waits for all of them. A failed agent leaves an empty section marked `available: False` and a line in `research_errors`, instead of stopping the plan.*
 - How does the budget loop end? *`route_after_budget` goes back to Stay only if over budget, fewer than 3 rounds have run and a cheaper hotel exists; otherwise it goes to approval with a warning.*
 - What is the checkpointer? *`SqliteSaver` saves the state after every step under a `thread_id`, so a conversation survives restarts and the graph can pause.*
 - How does human approval work? *`interrupt()` in the approval node pauses the graph. `/api/approve` resumes it with `Command(resume={"approved": True})`; a chat message while paused resumes it with feedback, which goes back to the Supervisor.*

@@ -12,7 +12,9 @@ CFG = {"configurable": {"thread_id": "t1"}}
 
 
 def run(graph, graph_input):
-    nodes = [node for chunk in graph.stream(graph_input, CFG, stream_mode="updates") for node in chunk]
+    # subgraphs=True: the agents inside the research subgraph are listed too, before the "research" node itself.
+    stream = graph.stream(graph_input, CFG, stream_mode="updates", subgraphs=True)
+    nodes = [node for _namespace, chunk in stream for node in chunk]
     return nodes, graph.get_state(CFG)
 
 
@@ -23,10 +25,11 @@ def test_budget_loop_finds_cheaper_hotel_then_waits_for_approval(fake_llm):
     )
     v = snap.values
 
-    # Parallel research, itinerary, one budget retry through the Stay Agent, then a pause for approval.
+    # Research subgraph (3 agents in parallel), itinerary, one budget retry, then a pause for approval.
     assert nodes[0] == "supervisor"
     assert set(nodes[1:4]) == {"destination", "transport", "stay"}
-    assert nodes[4:] == ["itinerary", "budget", "stay", "budget", "__interrupt__"]
+    assert nodes[4:] == ["research", "itinerary", "budget", "stay", "budget", "__interrupt__"]
+    assert v["research_errors"] == [] and v["llm_calls"] == 2  # supervisor + itinerary
     assert snap.interrupts and v["status"] == "awaiting_approval"
 
     # Goa estimates: flights 9,500 x 2 + daily 2,200 x 5 x 2 = 41,000, so the hotel must cost <= 2,250/night.
@@ -138,8 +141,8 @@ def test_duplicate_days_are_repaired_once(monkeypatch):
 
     replies = iter([{"days": [day(1), day(1)]}, {"days": [day(1), day(2)]}])
     monkeypatch.setattr(llm, "ask_json", lambda *args: next(replies))
-    plan = agents.validated_itinerary("Two days", 2)
-    assert [item.day for item in plan.days] == [1, 2]
+    plan, calls = agents.validated_itinerary("Two days", 2)
+    assert [item.day for item in plan.days] == [1, 2] and calls == 2  # one repair = two model calls
 
 
 def test_incomplete_schedule_cannot_be_approved(monkeypatch):

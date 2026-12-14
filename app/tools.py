@@ -12,7 +12,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
 
 import httpx
 
@@ -308,15 +308,106 @@ def search_hotels(destination: str, check_in: str, check_out: str) -> dict:
     }
 
 
+def _distance_km(a: dict, b: dict) -> float:
+    """Great-circle distance between two geocoded places."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * math.asin(math.sqrt(h))
+
+
+def _transit_routes(origin: str, destination: str, travel_date: str, key: str) -> dict:
+    """Train and bus journey times from Google Maps transit directions (SerpApi). Google returns no fares."""
+    depart = datetime.fromisoformat(travel_date).replace(hour=3, tzinfo=timezone.utc)  # 08:30 in India
+    d = get_json(
+        "https://serpapi.com/search.json",
+        engine="google_maps_directions",
+        start_addr=f"{origin}, India",
+        end_addr=f"{destination}, India",
+        travel_mode=3,
+        time=f"depart_at:{int(depart.timestamp())}",
+        hl="en",
+        gl="in",
+        api_key=key,
+    )
+    found = {}
+    for route in d.get("directions", []):
+        trips = route.get("trips") or []
+        kinds = " ".join(str(t.get("travel_mode", "")) for t in trips).lower()
+        mode = "train" if "train" in kinds or "rail" in kinds else "bus" if "bus" in kinds else None
+        if mode and mode not in found and isinstance(route.get("duration"), (int, float)):
+            leg = next((t for t in trips if mode in str(t.get("travel_mode", "")).lower()), {})
+            found[mode] = {"minutes": round(route["duration"] / 60), "name": leg.get("title")}
+    return found
+
+
+GROUND_NAMES = {"train": "3AC sleeper coach", "bus": "AC sleeper coach"}
+
+
+def search_ground(origin: str, destination: str, travel_date: str, destination_country: str | None = "IN") -> dict:
+    """Train and bus round trips per person within India.
+
+    Journey times come from Google Maps transit (SerpApi) when it has a route, otherwise from distance.
+    Fares are always labelled estimates from distance, because no free API returns Indian rail or bus fares.
+    """
+    link = "https://www.google.com/maps/dir/?" + urlencode(
+        {"api": 1, "origin": origin, "destination": destination, "travelmode": "transit"}
+    )
+    base = {"link": link, "estimate": True, "options": [], "fetched_at": _now()}
+    if (destination_country or "IN").upper() != "IN":
+        return {**base, "available": False, "error": "Train and bus are planned only within India."}
+    a, b = geocode(f"{origin}, India"), geocode(f"{destination}, India")
+    if not (a["available"] and b["available"]):
+        return {**base, "available": False, "error": "Could not find both cities for train and bus estimates."}
+    km = _distance_km(a, b) * 1.25  # shortcut: straight line x 1.25 for rail/road distance; a routing API would be exact
+    rates = _cost_table()["_ground"]
+    live, error = {}, None
+    key = os.getenv("SERPAPI_API_KEY")
+    if key:
+        try:
+            live = _transit_routes(origin, destination, travel_date, key)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError) as e:
+            error = _fail("SerpApi", e)["error"]
+    options = []
+    for mode in ("train", "bus"):
+        route = live.get(mode)
+        if mode == "bus" and not route and km > rates["bus_max_km"]:
+            continue  # nobody takes a bus this far
+        options.append(
+            {
+                "mode": mode,
+                "name": (route or {}).get("name") or GROUND_NAMES[mode],
+                "duration_min": route["minutes"] if route else round(km / rates[f"{mode}_kmph"] * 60),
+                "price_per_person": round(2 * (rates[f"{mode}_base_inr"] + km * rates[f"{mode}_inr_per_km"])),
+                "estimate": True,
+                "timing": "Google Maps" if route else "estimate",
+            }
+        )
+    return {
+        **base,
+        "available": True,
+        "options": options,
+        "distance_km": round(km),
+        "error": error,
+        "source": ("Times: Google Maps via SerpApi. " if live else "")
+        + "Fares: TripMate distance estimate, not a quote",
+    }
+
+
 def trip_cost(
-    destination: str, days: int, travellers: int, flight_per_person: float, hotel_per_night: float
+    destination: str,
+    days: int,
+    travellers: int,
+    flight_per_person: float,
+    hotel_per_night: float,
+    travel: str = "Flights",
 ) -> dict:
-    """Total trip cost in INR. Two travellers share a room; a trip of N days has N-1 nights."""
+    """Total trip cost in INR. Two travellers share a room; a trip of N days has N-1 nights.
+    `travel` names the chosen way there (Flights, Train or Bus); its price is a round trip per person."""
     nights = max(days - 1, 0)
     rooms = math.ceil(travellers / 2)
     daily = costs_for(destination)["daily_spend_per_person"]
     lines = {
-        "Flights (round trip)": round(flight_per_person * travellers),
+        f"{travel} (round trip)": round(flight_per_person * travellers),
         f"Hotel ({nights} night{'s' if nights != 1 else ''} x {rooms} room{'s' if rooms > 1 else ''})": round(
             hotel_per_night * nights * rooms
         ),

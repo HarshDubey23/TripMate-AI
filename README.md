@@ -10,7 +10,7 @@ TripMate AI builds a daily itinerary, checks the group budget and pauses for app
 
 > "Plan 5 days in Goa for 2 from Delhi in January. Budget ₹50,000. We love beaches and local food."
 
-TripMate turns that sentence into a plan with flight and hotel options, a day-by-day itinerary, weather, and a cost table checked against the budget. If the plan is over budget, the Budget Agent sends the Stay Agent back for a cheaper hotel (up to 3 rounds). Nothing is final until the user approves it; approved plans export to PDF and to a calendar file.
+TripMate turns that sentence into a plan with flight, train and bus options, hotel options, a day-by-day itinerary, weather, and a cost table checked against the budget. If the plan is over budget, the Budget Agent sends the Stay Agent back for a cheaper hotel (up to 3 rounds). Nothing is final until the user approves it; approved plans export to PDF and to a calendar file.
 
 The same travel tools are also published as an **MCP server**, so Claude Desktop, Cursor, VS Code or MCP Inspector can use them directly.
 
@@ -46,7 +46,7 @@ flowchart LR
     end
     G --> S
     D --> OSM[OpenStreetMap geocoding] & OM[Open-Meteo weather] & GEO[Geoapify places] & RAG[FAISS travel-guide RAG]
-    T --> SF[SerpApi Google Flights]
+    T --> SF[SerpApi Google Flights + Maps transit]
     H --> SH[SerpApi Google Hotels]
     B --> FX[Frankfurter currency]
     S & I --> LLM[LLM via OpenRouter / Groq]
@@ -58,7 +58,7 @@ flowchart LR
 |---|---|---|
 | **Supervisor** | Turns the conversation into a structured trip brief; asks for missing details; applies change requests | LLM |
 | **Destination** | Location, weather, nearby places, travel-guide notes | OpenStreetMap, Open-Meteo, Geoapify, FAISS RAG |
-| **Transport** | Round-trip flight options, picks the cheapest | SerpApi Google Flights |
+| **Transport** | Round-trip flight, train and bus options; picks the cheapest in the mode the traveller chose (flight by default) | SerpApi Google Flights; Google Maps transit times via SerpApi; train/bus fares are labelled distance estimates |
 | **Stay** | Hotel shortlist, picks the best-rated within the nightly cap | SerpApi Google Hotels |
 | **Itinerary** | Day-by-day plan grounded in guide notes and weather | LLM |
 | **Budget** | Adds up costs, compares with the budget (any currency), sends Stay back if over | Frankfurter, cost rules |
@@ -78,10 +78,11 @@ Design rules from our CA-2 proposal, and where they live in the code:
 ```
 app/
   main.py       FastAPI: chat (server-sent events), approve, trips, PDF/ICS export, health
-  graph.py      LangGraph StateGraph: nodes, parallel fan-out, join, budget loop, approval
+  graph.py      LangGraph StateGraph: supervisor, research subgraph, budget loop, approval
+  research.py   research subgraph: Destination, Transport and Stay in parallel, failures kept as research_errors
   agents.py     the six agents + human approval node
   state.py      TripBrief (Pydantic) and TripState (shared graph state)
-  tools.py      weather, geocoding, places, flights, hotels, currency, trip cost
+  tools.py      weather, geocoding, places, flights, trains/buses, hotels, currency, trip cost
   rag.py        travel-guide retrieval: TF-IDF vectors in a FAISS index
   llm.py        OpenAI-compatible chat model + robust JSON parsing
   storage.py    SQLite trip history
@@ -115,6 +116,7 @@ Only `LLM_API_KEY` is required. A free [Groq](https://console.groq.com/keys) key
 | Request | Purpose |
 | --- | --- |
 | `POST /api/chat` | Send a message and optional thread ID. Feedback on a pending draft resumes the workflow. |
+| `POST /api/travel` | The same as `/api/chat`, answered as one JSON object: `thread_id`, `status`, `answer`, `flight_results`, `hotel_results`, `itinerary`, `budget_report`, `research_errors`, `llm_calls`. Keep the `tripmate_session` cookie to continue a thread. |
 | `GET /api/state/{thread_id}` | Restore a browser's checkpoint. |
 | `POST /api/approve` | Resume a paused thread. A missing decision point returns HTTP 409. |
 | `GET /api/trips` | List approved plans for this browser. |

@@ -5,6 +5,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 const AGENTS = ["supervisor", "destination", "transport", "stay", "itinerary", "budget"];
+const MODES = { flight: "Flight", train: "Train", bus: "Bus" };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const drawer = $("#drawer"),
@@ -122,9 +123,12 @@ function passText(agent, p) {
         ? "Live forecast"
         : "Last year's weather";
   }
+  if (["transport", "stay"].includes(agent) && p[agent === "transport" ? "flights" : "hotels"].available === false)
+    return "Search failed";
   if (agent === "transport") {
     const s = p.flights.selected;
-    return s ? `${rs(s.price_per_person)} / person${p.flights.estimate ? " est." : ""}` : "No fares found";
+    const est = (s?.estimate ?? p.flights.estimate) ? " est." : "";
+    return s ? `${MODES[s.mode || "flight"]} ${rs(s.price_per_person)}${est}` : "No fares found";
   }
   if (agent === "stay" && p.hotels.day_trip) return "Day trip";
   if (agent === "stay") {
@@ -240,7 +244,7 @@ function logStep(ev) {
     el(
       "li",
       { class: again ? "again" : "" },
-      icon(`b-${AGENTS.includes(ev.node) ? ev.node : "budget"}`),
+      icon(`b-${AGENTS.includes(ev.node) ? ev.node : ev.node === "research" ? "destination" : "budget"}`),
       el("span", { text: ev.text }),
     ),
   );
@@ -408,24 +412,24 @@ function sections(p) {
           el("div", { class: "budget-bar unprinted" }),
           waiting("Budget Agent: adds up every rupee once flights, hotel and days are in", "budget"),
         ),
+    p.destination_info
+      ? impress("weather", "w", weatherCol(p.destination_info.weather))
+      : el(
+          "section",
+          {},
+          title("Weather"),
+          waiting("Destination Agent: forecast, places and guide notes", "destination"),
+        ),
     el(
       "div",
       { class: "cols" },
-      p.destination_info
-        ? impress("weather", "w", weatherCol(p.destination_info.weather))
-        : el(
-            "section",
-            { class: "col" },
-            title("Weather"),
-            waiting("Destination Agent: forecast, places and guide notes", "destination"),
-          ),
       p.flights
         ? impress("flights", "f", flightsCol(p.flights))
         : el(
             "section",
             { class: "col" },
-            title("Flights"),
-            waiting("Transport Agent: round-trip fares", "transport"),
+            title("Getting there"),
+            waiting("Transport Agent: flight, train and bus fares", "transport"),
           ),
       p.hotels
         ? impress("stay", p.hotels.selected?.name || "-", stayCol(p.hotels))
@@ -616,6 +620,32 @@ function tripForm() {
           ),
         ),
       ),
+      el(
+        "fieldset",
+        { class: "field full" },
+        el("legend", { class: "field-label", text: "How do you want to travel?" }),
+        el(
+          "div",
+          { class: "chips", role: "radiogroup" },
+          [["any", "Flight"], ["train", "Train"], ["bus", "Bus"]].map(([k, t]) =>
+            el("button", {
+              type: "button",
+              class: "chip",
+              role: "radio",
+              "aria-checked": String((last.mode || "any") === k),
+              "aria-pressed": String((last.mode || "any") === k),
+              "data-mode": k,
+              text: t,
+              onclick: (e) => {
+                e.currentTarget.parentElement.querySelectorAll(".chip").forEach((c) => {
+                  c.setAttribute("aria-pressed", String(c === e.currentTarget));
+                  c.setAttribute("aria-checked", String(c === e.currentTarget));
+                });
+              },
+            }),
+          ),
+        ),
+      ),
       field(
         "Anything else? (optional)",
         el("input", {
@@ -686,15 +716,17 @@ function tripForm() {
       return;
     }
     const interests = [...chosen];
+    const mode = form.querySelector("[data-mode][aria-pressed=true]")?.dataset.mode || "any";
     save(
       "tripmate-form",
-      JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests }),
+      JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests, mode }),
     );
     const people = Number(f.people);
     const text =
       `Plan a ${f.days}-day trip from ${f.from.trim()} to ${f.to.trim()} starting ${f.date} for ${people} ${people > 1 ? "people" : "person"}. ` +
       `Total budget ₹${Number(f.budget).toLocaleString("en-IN")}.` +
       (interests.length ? ` We enjoy ${interests.join(", ").toLowerCase()}.` : "") +
+      (mode !== "any" ? ` We want to travel by ${mode}.` : "") +
       (f.notes.trim() ? ` ${f.notes.trim()}` : "");
     threadId = null; // a form always starts a fresh trip
     save("tripmate-thread", null);
@@ -993,7 +1025,7 @@ function budgetSection(r) {
         k.replace(/\s*\(.*\)/, "").toLowerCase(),
       ),
     ),
-    r.budget_inr && r.total_inr <= r.budget_inr
+    r.within_budget === true
       ? el(
           "li",
           {},
@@ -1040,13 +1072,13 @@ function weatherCol(w) {
   if (!w.available)
     return el(
       "section",
-      { class: "col" },
+      {},
       title("Weather"),
       el("p", { class: "err", text: w.error || "Weather is unavailable right now." }),
     );
   return el(
     "section",
-    { class: "col" },
+    {},
     title("Weather", w.basis.startsWith("Live") ? "Live forecast" : "Same dates last year"),
     el(
       "ul",
@@ -1071,15 +1103,19 @@ function weatherCol(w) {
 }
 
 function priceTag(d) {
+  if (d.available === false) return el("span", { class: "tag", text: "Unavailable" });
   return el("span", { class: `tag${d.estimate ? "" : " live"}`, text: d.estimate ? "Estimate" : "Live" });
 }
 
+const hours = (m) => (m == null ? "–" : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}`);
+
 function flightsCol(f) {
   const s = f.selected;
+  const g = f.ground || {};
   return el(
     "section",
     { class: "col" },
-    title("Flights", el("span", {}, "Round trip", priceTag(f))),
+    title("Getting there", f.available === false ? priceTag(f) : "Round trip, per person"),
     el(
       "table",
       { class: "table" },
@@ -1089,34 +1125,45 @@ function flightsCol(f) {
         el(
           "tr",
           {},
-          el("th", { text: "Airline" }),
-          el("th", { text: "Stops" }),
-          el("th", { class: "num", text: "Per person" }),
+          el("th", { text: "How" }),
+          el("th", { text: "Time" }),
+          el("th", { class: "num", text: "Fare" }),
         ),
       ),
       el(
         "tbody",
         {},
         f.options.map((o) => {
-          const chosen = s && o.airline === s.airline && o.price_per_person === s.price_per_person;
+          const chosen = o === s || (s && o.mode === s.mode && (o.airline || o.name) === (s.airline || s.name) && o.price_per_person === s.price_per_person);
+          const est = o.estimate ?? f.estimate;
           return el(
             "tr",
             { class: chosen ? "chosen" : "" },
-            el("td", {}, chosen ? el("span", { class: "chosen-mark", title: "Chosen" }) : null, o.airline),
-            el("td", { text: o.stops == null ? "–" : o.stops === 0 ? "Direct" : String(o.stops) }),
-            el("td", { class: "num", text: rs(o.price_per_person) }),
+            el(
+              "td",
+              {},
+              chosen ? el("span", { class: "chosen-mark", title: "Chosen" }) : null,
+              el("b", { text: MODES[o.mode || "flight"] }),
+              el("span", { class: "sub", text: (o.airline || o.name || "").replace(/\s*\(estimate\)/i, "") }),
+            ),
+            el("td", { text: hours(o.duration_min) + (o.timing === "estimate" ? " approx." : "") }),
+            el("td", { class: "num" }, rs(o.price_per_person), est ? el("span", { class: "sub", text: "estimate" }) : null),
           );
         }),
       ),
     ),
     el(
-      "a",
-      { class: "out", href: f.link, target: "_blank", rel: "noopener" },
-      "Check fares on Google Flights",
-      icon("i-out"),
+      "p",
+      { class: "links" },
+      el("a", { class: "out", href: f.link, target: "_blank", rel: "noopener" }, "Flights on Google", icon("i-out")),
+      g.link
+        ? el("a", { class: "out", href: g.link, target: "_blank", rel: "noopener" }, "Trains and buses on Google Maps", icon("i-out"))
+        : null,
     ),
     f.error ? el("p", { class: "err", text: f.error }) : null,
+    g.error ? el("p", { class: "err", text: g.error }) : null,
     source(f),
+    g.source ? el("p", { class: "source", text: g.source }) : null,
   );
 }
 
@@ -1178,7 +1225,7 @@ function daysSection(it, b) {
     title("Day by day", `${it.days.length} days from ${fmtDay(b.start_date)}`),
     el(
       "div",
-      { class: "days", style: `--n:${Math.min(it.days.length, 5)}` },
+      { class: "days" },
       it.days.map((d) =>
         el(
           "article",
