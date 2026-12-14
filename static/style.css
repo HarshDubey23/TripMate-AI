@@ -1525,6 +1525,23 @@ body:not(.home) .top {
 .form-actions {
   grid-column: 1/-1;
 }
+/* Travel by: always visible, under the main fields */
+.travel {
+  grid-column: 1/-1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  border-top: 1px solid #e2e8e4;
+  padding-top: 14px;
+}
+.travel .chips {
+  margin-top: 0;
+}
+.travel-note {
+  font-size: 13px;
+  color: var(--ink-3);
+}
 .options {
   border-top: 1px solid #e2e8e4;
   padding-top: 17px;
@@ -1569,6 +1586,7 @@ body:not(.home) .top {
   background: #edf4f1;
 }
 .chip[aria-pressed="true"],
+.chip[aria-checked="true"],
 .welcome .chip:hover,
 .stepper button:hover,
 .gallery-title button:hover {

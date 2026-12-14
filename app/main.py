@@ -46,6 +46,9 @@ async def browser_session(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path == "/" or request.url.path.endswith((".html", ".js", ".css")):
+        # Ask the browser to recheck the page code (a cheap ETag check) so a deploy shows at once.
+        response.headers["Cache-Control"] = "no-cache"
     if raw != owner and request.url.path in ("/", "/index.html", "/api/chat", "/api/travel"):
         response.set_cookie(
             "tripmate_session",

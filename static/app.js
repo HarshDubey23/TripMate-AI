@@ -575,6 +575,31 @@ function tripForm() {
       Object.assign(budget, { id: "f-budget" }),
     ),
     el(
+      "div",
+      { class: "travel" },
+      el("span", { class: "field-label", id: "travel-label", text: "Travel by" }),
+      el(
+        "div",
+        { class: "chips", role: "radiogroup", "aria-labelledby": "travel-label" },
+        [["any", "Flight"], ["train", "Train"], ["bus", "Bus"]].map(([k, t]) =>
+          el("button", {
+            type: "button",
+            class: "chip",
+            role: "radio",
+            "aria-checked": String((last.mode || "any") === k),
+            "data-mode": k,
+            text: t,
+            onclick: (e) => {
+              e.currentTarget.parentElement.querySelectorAll(".chip").forEach((c) => {
+                c.setAttribute("aria-checked", String(c === e.currentTarget));
+              });
+            },
+          }),
+        ),
+      ),
+      el("span", { class: "travel-note", text: "Train and bus: trips within India" }),
+    ),
+    el(
       "details",
       { class: "options" },
       el("summary", {}, icon("i-tune"), "Preferences", icon("i-plus")),
@@ -615,32 +640,6 @@ function tripForm() {
                 const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
                 e.currentTarget.setAttribute("aria-pressed", on);
                 on ? chosen.add(i) : chosen.delete(i);
-              },
-            }),
-          ),
-        ),
-      ),
-      el(
-        "fieldset",
-        { class: "field full" },
-        el("legend", { class: "field-label", text: "How do you want to travel?" }),
-        el(
-          "div",
-          { class: "chips", role: "radiogroup" },
-          [["any", "Flight"], ["train", "Train"], ["bus", "Bus"]].map(([k, t]) =>
-            el("button", {
-              type: "button",
-              class: "chip",
-              role: "radio",
-              "aria-checked": String((last.mode || "any") === k),
-              "aria-pressed": String((last.mode || "any") === k),
-              "data-mode": k,
-              text: t,
-              onclick: (e) => {
-                e.currentTarget.parentElement.querySelectorAll(".chip").forEach((c) => {
-                  c.setAttribute("aria-pressed", String(c === e.currentTarget));
-                  c.setAttribute("aria-checked", String(c === e.currentTarget));
-                });
               },
             }),
           ),
@@ -716,7 +715,7 @@ function tripForm() {
       return;
     }
     const interests = [...chosen];
-    const mode = form.querySelector("[data-mode][aria-pressed=true]")?.dataset.mode || "any";
+    const mode = form.querySelector("[data-mode][aria-checked=true]")?.dataset.mode || "any";
     save(
       "tripmate-form",
       JSON.stringify({ from: f.from, days: f.days, people: f.people, budget: f.budget, interests, mode }),
