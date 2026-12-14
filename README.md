@@ -29,6 +29,58 @@ The offline Goa fixture uses two people and five days. Flights cost ₹19,000 fo
 
 One-day trips skip hotel lookup. If the cheapest available option still exceeds the budget, the app shows the gap. Run `python -m pytest -q tests/test_workflow.py -k budget_loop` to trace the offline example.
 
+## Use-Case Task
+
+**Problem.** Planning a budget trip means checking flights, trains, hotels, weather and things to do across many sites, then adding it all up by hand. TripMate does this from one request and keeps the plan within the budget.
+
+**Actors**
+
+| Actor | Role |
+|---|---|
+| Traveller (primary) | A student, family, couple or group planning a domestic trip with a fixed budget |
+| Travel agent / company travel desk | Plans trips for others and needs numbers with their sources |
+| External services | OpenStreetMap, Open-Meteo, Geoapify, SerpApi, Frankfurter, the LLM provider |
+| MCP client | Claude Desktop, Cursor, VS Code or MCP Inspector using the same travel tools |
+
+**Use cases**
+
+| ID | Use case | Actor | Main flow | Result |
+|---|---|---|---|---|
+| UC-1 | Request a trip plan | Traveller | Fills the form or types a request in English, Hindi or Hinglish | Supervisor builds a structured trip brief |
+| UC-2 | Supply missing details | Traveller | Supervisor asks for any missing detail (dates, budget, people); the user replies in the same chat | Planning continues from the saved checkpoint |
+| UC-3 | Research the trip | System | Destination, Transport and Stay agents run in parallel | Weather, places, guide notes, travel and hotel options; failed tools are labelled, not hidden |
+| UC-4 | Build the itinerary | System | Itinerary agent writes a day-by-day plan from guide notes and weather | Validated daily plan (one repair attempt if days are invalid) |
+| UC-5 | Keep within budget | System | Budget agent totals the costs; if over budget it sends Stay back for a cheaper hotel, up to 3 rounds | Plan within budget, or the remaining gap is shown |
+| UC-6 | Review and change the plan | Traveller | Selects **Change** and writes the change ("3 din kar do, sasta hotel") | Workflow re-runs with the updated brief |
+| UC-7 | Approve and export | Traveller | Selects **Approve & save** | Trip saved to history; PDF and `.ics` calendar downloads |
+| UC-8 | Reopen a saved trip | Traveller | Opens **Saved trips** in the same browser | Approved plan loads with its exports |
+| UC-9 | Use the tools from another AI app | MCP client | Connects to the MCP server and calls a tool | Weather, prices, guides or cost estimate returned |
+
+**Example task.** *"Plan 5 days in Goa for 2 from Delhi in January. Budget ₹50,000. We love beaches and local food."* The first draft costs ₹61,000. The Budget agent caps the room at ₹2,250 a night, Stay picks a ₹2,000 room, and the final plan costs ₹49,000. The user approves it and downloads the PDF.
+
+**Out of scope.** TripMate plans but does not book, has no login across devices, and its travel guides cover 8 Indian destinations.
+
+## Implementation
+
+**Tech stack:** Python 3.13, FastAPI, LangGraph (StateGraph, SQLite checkpointer, `interrupt()`), Pydantic, FAISS with TF-IDF vectors, an OpenAI-compatible LLM (Groq or OpenRouter), fpdf2, FastMCP, SQLite, plain HTML/CSS/JavaScript, Docker and Render.
+
+**How each part is built**
+
+1. **Shared state** (`app/state.py`). `TripBrief` is a Pydantic model for the trip details. `TripState` holds the brief, messages, research results, itinerary, budget report and round count. Every agent reads and updates this one state.
+2. **Workflow graph** (`app/graph.py`). LangGraph connects the nodes: `supervisor → research → itinerary → budget → approval`. Conditional edges end the turn when details are missing, loop `budget → stay → budget` while over budget, and send a change request back to `supervisor`.
+3. **Parallel research** (`app/research.py`). A subgraph runs Destination, Transport and Stay at the same time. Each is wrapped so a failure becomes an entry in `research_errors` and the plan still completes.
+4. **Agents** (`app/agents.py`). Supervisor and Itinerary are the only agents that call the LLM, and they are told not to state prices. Stay picks the best-rated hotel under the nightly cap. Budget computes the total, sets a new cap and retries until `MAX_BUDGET_ROUNDS = 3`. Retries reuse the saved hotel list, so they use no extra API calls.
+5. **Tools** (`app/tools.py`). Weather, geocoding, places, flights, trains and buses, hotels, currency and trip cost. Each tool returns `{"available": false, "error": ...}` instead of raising. Without a SerpApi key, prices come from `data/guides/costs.json` and are labelled estimates.
+6. **RAG** (`app/rag.py`). The travel guides in `data/guides/` are split, turned into TF-IDF vectors and stored in a FAISS index. Results are filtered by destination.
+7. **LLM layer** (`app/llm.py`). One OpenAI-compatible client with JSON parsing that tolerates messy model output.
+8. **Human approval** (`approval` node). `interrupt()` pauses the graph. The SQLite checkpointer keeps the state until `POST /api/approve` resumes it with "approve" or a change.
+9. **API and streaming** (`app/main.py`). `POST /api/chat` streams each node's result as server-sent events, so the page fills in as agents finish. `POST /api/travel` returns the same result as one JSON object. A 30-day HTTP-only cookie keeps each browser's threads and trips separate.
+10. **Storage and export** (`app/storage.py`, `app/exports.py`). Approved trips go to SQLite. They export to PDF with fpdf2 and to an `.ics` calendar file.
+11. **Frontend** (`static/`). Plain HTML, CSS and JavaScript with no build step. It reads the event stream and shows sources and estimate labels.
+12. **MCP server** (`mcp_server/server.py`). FastMCP publishes 6 tools, the guide resources and a `plan_trip` prompt, reusing `app/tools.py`.
+13. **Testing** (`tests/`). The LLM is replaced with a scripted fake and the network is blocked. Tests cover the parallel fan-out, the budget loop, the 3-round stop, approval, change requests, RAG filtering, key redaction, MCP, the HTTP API and exports.
+14. **Deployment.** `Dockerfile` and `render.yaml`. API keys stay in `.env` and are never sent to the browser.
+
 ## Architecture
 
 ```mermaid
